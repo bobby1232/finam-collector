@@ -34,6 +34,7 @@ class FinamClient:
         self.backoff_max_seconds = max(0.0, backoff_max_seconds)
         self.min_request_interval = 1.0 / max(0.1, max_requests_per_second)
         self._request_lock = asyncio.Lock()
+        self._auth_lock = asyncio.Lock()
         self._last_request_started = 0.0
         self.stats = {
             "max_requests_per_second": max_requests_per_second,
@@ -122,23 +123,27 @@ class FinamClient:
 
         raise RuntimeError("unreachable")
 
-    async def _get(self, path: str, params: dict[str, str] | None = None) -> dict[str, Any]:
-        if not self.token:
-            await self.auth()
+    async def _get_token(self, rejected_token: str | None = None) -> str:
+        async with self._auth_lock:
+            if self.token and self.token != rejected_token:
+                return self.token
+            return await self.auth()
 
+    async def _get(self, path: str, params: dict[str, str] | None = None) -> dict[str, Any]:
+        token = await self._get_token()
         response = await self._request_with_retry(
             "GET",
             path,
             params=params,
-            headers={"Authorization": f"Bearer {self.token}"},
+            headers={"Authorization": f"Bearer {token}"},
         )
         if response.status_code == 401:
-            await self.auth()
+            token = await self._get_token(rejected_token=token)
             response = await self._request_with_retry(
                 "GET",
                 path,
                 params=params,
-                headers={"Authorization": f"Bearer {self.token}"},
+                headers={"Authorization": f"Bearer {token}"},
             )
         response.raise_for_status()
         return response.json()
@@ -160,6 +165,20 @@ class FinamClient:
             },
         )
         return data.get("bars", [])
+
+    async def orderbook(self, symbol: str) -> list[dict[str, Any]]:
+        symbol_path = quote(symbol, safe="@")
+        data = await self._get(f"/v1/instruments/{symbol_path}/orderbook")
+        if not isinstance(data, dict) or data.get("symbol") != symbol:
+            raise ValueError(f"Finam order book response does not match {symbol}")
+        book = data.get("orderbook")
+        if not isinstance(book, dict):
+            raise ValueError(f"Missing Finam order book for {symbol}")
+        # Protobuf JSON may omit a repeated field when its list is empty.
+        rows = book.get("rows", [])
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ValueError(f"Invalid Finam order book rows for {symbol}")
+        return rows
 
     @staticmethod
     def _iso(value: datetime) -> str:

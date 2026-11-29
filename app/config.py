@@ -103,3 +103,18 @@ FINAM_MAX_REQUESTS_PER_SECOND = max(
     0.1,
     float(os.getenv("FINAM_MAX_REQUESTS_PER_SECOND", "3")),
 )
+
+
+def parse_orderbook_symbols(raw: str) -> tuple[str, ...]:
+    entries = (item.strip() for item in raw.split(","))
+    symbols = tuple(dict.fromkeys(filter(None, entries)))
+    for symbol in symbols:
+        ticker, separator, mic = symbol.partition("@")
+        if not separator or not ticker or not mic or "@" in mic or any(map(str.isspace, symbol)):
+            raise RuntimeError(f"Invalid ORDERBOOK_SYMBOLS item: {symbol!r}; expected ticker@mic")
+    return symbols
+
+
+ORDERBOOK_SYMBOLS = parse_orderbook_symbols(os.getenv("ORDERBOOK_SYMBOLS", ""))
+ORDERBOOK_POLL_SECONDS = max(1, int(os.getenv("ORDERBOOK_POLL_SECONDS", "10")))
+ORDERBOOK_RETENTION_DAYS = max(1, int(os.getenv("ORDERBOOK_RETENTION_DAYS", "7")))

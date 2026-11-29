@@ -1,6 +1,6 @@
 # Finam Quotes Collector
 
-Railway-ready collector for Finam Trade API bars -> PostgreSQL.
+Railway-ready collector for Finam Trade API bars and order book snapshots in PostgreSQL.
 
 The repository also contains a separate, OAuth-protected, read-only MCP service for ChatGPT.
 Deployment and security instructions: [docs/CHATGPT_MCP_SETUP.md](docs/CHATGPT_MCP_SETUP.md).
@@ -27,6 +27,19 @@ FINAM_MAX_REQUESTS_PER_SECOND=3
 Supported timeframes:
 `TIME_FRAME_M1`, `M5`, `M15`, `M30`, `H1`, `H2`, `H4`, `H8`, `D`, `W`, `MN`, `QR` (with the `TIME_FRAME_` prefix).
 
+Set `ORDERBOOK_SYMBOLS` to enable collection for a comma-separated list of Finam symbols.
+Use the actual exchange contract for futures and update the list at rollover.
+
+```env
+ORDERBOOK_SYMBOLS=SiZ6@RTSX
+ORDERBOOK_POLL_SECONDS=10
+ORDERBOOK_RETENTION_DAYS=7
+```
+
+Each cycle requests a current snapshot for every listed symbol via the Finam REST API.
+The candle and order book workers share `FINAM_MAX_REQUESTS_PER_SECOND`, so a cycle can
+take longer than the configured interval. Order book history starts at the first successful poll.
+
 ## Storage
 
 Table `candles`:
@@ -43,9 +56,22 @@ Table `candles`:
 
 Primary key: `(ticker, timeframe, ts)`. Recent/incomplete candles are refreshed using UPSERT.
 
+Table `orderbook_snapshots` stores `ticker`, `collected_at` (UTC time of receipt), and
+`levels` (the full Finam array of bid and ask levels as JSONB, including source timestamps
+when present). The primary key is `(ticker, collected_at)`. The worker prunes snapshots
+older than `ORDERBOOK_RETENTION_DAYS` at startup and about once an hour while enabled.
+
+```sql
+SELECT collected_at, levels
+FROM orderbook_snapshots
+WHERE ticker = 'SiZ6@RTSX'
+ORDER BY collected_at DESC
+LIMIT 1;
+```
+
 ## Endpoints
 
-- `GET /health`
+- `GET /health` — includes the last successful snapshot, level count, and last error per order book symbol
 - `GET /stats` — includes volume completeness counters
 - `GET /bars?symbol=SiZ6@RTSX&timeframe=TIME_FRAME_M1&limit=20`
 
