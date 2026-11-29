@@ -2,7 +2,10 @@ services:
   fixture:
     image: "${AI_DEV_IMAGE:?Set an approved image digest}"
     healthcheck:
-      disable: true
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 10
     entrypoint: ["python", "/fixture.py"]
     volumes:
       - ./fixture.py:/fixture.py:ro
