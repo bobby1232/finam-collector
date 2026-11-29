@@ -71,7 +71,7 @@ LIMIT 1;
 
 ## Endpoints
 
-- `GET /health` — includes the last successful snapshot, level count, and last error per order book symbol
+- `GET /health` — includes a separate `orderbook.status` and the last successful snapshot, level count, and last error per order book symbol. The top-level status tracks candles for MCP readiness.
 - `GET /stats` — includes volume completeness counters
 - `GET /bars?symbol=SiZ6@RTSX&timeframe=TIME_FRAME_M1&limit=20`
 
