@@ -361,11 +361,18 @@ def dashboard():
 
 @app.get("/health")
 def health():
-    errors = any(
-        item.get("last_error")
-        for instruments in (state["instruments"], state["orderbook"]["instruments"])
-        for item in instruments.values()
-    )
+    errors = any(item.get("last_error") for item in state["instruments"].values())
+    orderbook = state["orderbook"]
+    books = orderbook["instruments"].values()
+    if not orderbook["enabled"]:
+        orderbook_status = "disabled"
+    elif any(book["last_error"] for book in books):
+        orderbook_status = "degraded"
+    elif any(not book["last_snapshot"] for book in books):
+        orderbook_status = "pending"
+    else:
+        orderbook_status = "ok"
+
     return {
         "status": "degraded" if errors else "ok",
         "poll_seconds": POLL_SECONDS,
@@ -373,6 +380,7 @@ def health():
             {"symbol": x.symbol, "timeframe": x.timeframe} for x in INSTRUMENTS
         ],
         **state,
+        "orderbook": {**orderbook, "status": orderbook_status},
     }
 
 
