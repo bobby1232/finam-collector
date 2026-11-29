@@ -16,6 +16,8 @@ services:
       MCP_RESOURCE_URL: http://127.0.0.1:18765/mcp
       OAUTH_ISSUER_URL: http://127.0.0.1:18765/fixture-issuer
       COLLECTOR_BASE_URL: http://fixture:8080
+      NO_PROXY: fixture,localhost,127.0.0.1
+      no_proxy: fixture,localhost,127.0.0.1
       HTTP_TIMEOUT_SECONDS: "3"
     ports: ["127.0.0.1:18765:8000"]
     depends_on: [fixture]
