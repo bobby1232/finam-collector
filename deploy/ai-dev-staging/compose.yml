@@ -1,0 +1,28 @@
+services:
+  fixture:
+    image: "${AI_DEV_IMAGE:?Set an approved image digest}"
+    healthcheck:
+      disable: true
+    entrypoint: ["python", "/fixture.py"]
+    volumes:
+      - ./fixture.py:/fixture.py:ro
+    read_only: true
+    cap_drop: [ALL]
+    networks: [fixture]
+  mcp:
+    image: "${AI_DEV_IMAGE:?Set an approved image digest}"
+    environment:
+      MCP_HOST: 0.0.0.0
+      MCP_RESOURCE_URL: http://127.0.0.1:18765/mcp
+      OAUTH_ISSUER_URL: http://127.0.0.1:18765/fixture-issuer
+      COLLECTOR_BASE_URL: http://fixture:8080
+      HTTP_TIMEOUT_SECONDS: "3"
+    ports: ["127.0.0.1:18765:8000"]
+    depends_on: [fixture]
+    networks: [fixture, publish]
+    read_only: true
+    cap_drop: [ALL]
+networks:
+  fixture:
+    internal: true
+  publish: {}
