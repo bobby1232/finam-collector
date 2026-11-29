@@ -3,6 +3,7 @@ from decimal import Decimal
 from typing import Any
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 
 SCHEMA_SQL = """
@@ -33,6 +34,16 @@ CREATE TABLE IF NOT EXISTS backfill_status (
 );
 
 ALTER TABLE backfill_status ADD COLUMN IF NOT EXISTS backfill_from DATE;
+
+CREATE TABLE IF NOT EXISTS orderbook_snapshots (
+    ticker       TEXT NOT NULL,
+    collected_at TIMESTAMPTZ NOT NULL,
+    levels       JSONB NOT NULL,
+    PRIMARY KEY (ticker, collected_at)
+);
+
+CREATE INDEX IF NOT EXISTS idx_orderbook_snapshots_collected_at
+ON orderbook_snapshots (collected_at);
 """
 
 UPSERT_SQL = """
@@ -118,6 +129,23 @@ class Database:
                     (ticker, timeframe),
                 )
                 return cur.fetchone()[0]
+
+    def save_orderbook_snapshot(
+        self, ticker: str, collected_at: datetime, levels: list[dict[str, Any]]
+    ) -> None:
+        with psycopg.connect(self.url) as conn:
+            conn.execute(
+                """
+                INSERT INTO orderbook_snapshots (ticker, collected_at, levels)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (ticker, collected_at) DO NOTHING
+                """,
+                (ticker, collected_at, Jsonb(levels)),
+            )
+
+    def prune_orderbook_snapshots(self, before: datetime) -> None:
+        with psycopg.connect(self.url) as conn:
+            conn.execute("DELETE FROM orderbook_snapshots WHERE collected_at < %s", (before,))
 
     def earliest_timestamp(self, ticker: str, timeframe: str):
         with psycopg.connect(self.url) as conn:
