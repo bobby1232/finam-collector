@@ -23,11 +23,12 @@
 
 ## Git
 
-- Ветка — от `origin/main`, имя `agent/<slug>`, в отдельном worktree:
-  `git worktree add ../.worktrees/finam-collector/<slug> -b <ветка> origin/main`.
-  Существующие ветки `feature/*`, `ai/*` и другие продолжают свою историю.
-- В `main` не коммитить. Синхронизация — `git merge origin/main`. Rebase и force-push запрещены.
-- PR — draft в `main`, мержит владелец.
+- Задача начинается через `ai-dev start finam TASK` (хаб `~/Desktop/ai-dev`): ветка `ai/TASK` от `origin/main`
+  в отдельном worktree. Существующие ветки `feature/*`, `fix/*`, `ai/*` продолжают свою историю.
+- В `main` не коммитить. Синхронизация — `ai-dev update finam TASK` (слияние `origin/main` с проверкой
+  конфликтов). Force-push и удаление веток запрещены.
+- Публикация — `ai-dev finish finam TASK --files … --draft`: тесты, gitleaks, push, draft-PR. Мержит владелец.
+- Передача задачи между агентами — `ai-dev handoff finam TASK`: состояние читается из файла, история чата не нужна.
 - Описание PR: `## Changes`, `## Verification`. Честно писать, что проверено и что не проверено.
 - Сообщения коммитов — на английском, повелительным наклонением.
 
@@ -46,6 +47,7 @@ pip-audit -r requirements-mcp.txt
 docker compose -f deploy/finam-mcp/docker-compose.yml --env-file deploy/finam-mcp/.env.example config --quiet
 ```
 
+- То же одной командой: `ai-dev check finam --task TASK`.
 - Список повторяет `MCP CI` (`.github/workflows/mcp-ci.yml`). CI дополнительно собирает `Dockerfile.mcp`
   и сканирует образ Trivy на CRITICAL и HIGH — локально не требуется.
 - Историю коммитов не переписывать: репозиторий публичный, по коммитам есть внешние ссылки.
