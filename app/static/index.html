@@ -22,6 +22,7 @@ canvas{width:100%;display:block;cursor:grab;touch-action:pan-y}.dragging{cursor:
 .ta-controls button{padding:7px 10px;font-size:12px}.ta-control-item{display:inline-flex;align-items:center;gap:3px}.info-btn{width:27px;height:27px;padding:0!important;border-radius:50%;font-size:13px!important;color:var(--muted);display:inline-flex;align-items:center;justify-content:center}.info-btn:hover{color:var(--text);border-color:var(--accent)}.divider{width:1px;height:24px;background:var(--line);margin:0 2px}
 .legend{display:flex;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:11px;margin-top:7px}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px}
 .market-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:12px 0}
+.decision-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin:12px 0}
 .market-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:13px}
 .market-table th,.market-table td{padding:7px 8px;text-align:left;border-bottom:1px solid var(--line)}
 .market-scroll{max-height:300px;overflow:auto}.market-panel summary{cursor:pointer}
@@ -75,6 +76,27 @@ canvas{width:100%;display:block;cursor:grab;touch-action:pan-y}.dragging{cursor:
     <div class="ta-card"><div class="label">Волатильность · ATR / BB</div><div class="ta-value" id="volatilitySignal">—</div><div class="ta-note" id="volatilityValues">ATR14 / ширина Bollinger</div></div>
     <div class="ta-card"><div class="label">Сила тренда · ADX</div><div class="ta-value" id="adxSignal">—</div><div class="ta-note" id="adxValues">ADX14</div></div>
   </div>
+</div>
+
+<div class="panel" id="decisionPanel">
+  <div class="ta-head">
+    <div class="ta-title"><strong>Решение по входу</strong><span class="status" id="decisionUpdated">—</span></div>
+    <div class="controls"><button id="refreshDecision">Обновить</button></div>
+  </div>
+  <div class="decision-summary">
+    <div class="ta-card"><div class="label">Вердикт</div><div class="value" id="decisionVerdict">—</div><div class="ta-note" id="decisionCautions"></div></div>
+    <div class="ta-card"><div class="label">Скор факторов</div><div class="value" id="decisionScore">—</div><div class="ta-note" id="decisionScoreNote">нейтраль 50 · порог ±15</div></div>
+    <div class="ta-card"><div class="label">Риск · стоп 1.5×ATR</div><div class="value" id="decisionRisk">—</div><div class="ta-note" id="decisionRiskNote"></div></div>
+    <div class="ta-card"><div class="label">История · этот сетап</div><div class="value" id="decisionHistory">—</div><div class="ta-note" id="decisionHistoryNote"></div></div>
+  </div>
+  <div class="row"><strong>Факторы</strong><span class="status" id="decisionStatus"></span></div>
+  <div class="market-scroll">
+    <table class="market-table">
+      <thead><tr><th>Фактор</th><th>Статус</th><th>Направление</th><th>Вес</th><th>Пояснение</th></tr></thead>
+      <tbody id="decisionFactors"></tbody>
+    </table>
+  </div>
+  <p class="status" id="decisionReasons"></p>
 </div>
 
 <div class="panel">
@@ -565,6 +587,43 @@ async function loadMarket(){
     coverage.status==='rejected'?'Проверка покрытия недоступна':
     daily.value.rows.length?'':'Дневных итогов за выбранный период нет';
 }
+const VERDICT_COLORS={LONG_BIAS:'#3ddc97',SHORT_BIAS:'#ff6b6b',WAIT:'#f7c948',NO_TRADE:'#8e9bab'};
+function dirLabel(d){return d>0?'↑ long':d<0?'↓ short':'—'}
+async function loadDecision(){
+  try{
+    $('decisionStatus').textContent='загрузка…';
+    const r=await fetch('/api/decision/si?symbol='+encodeURIComponent($('instrument').value));
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    const j=await r.json(),v=j.verdict||{},s=j.score||{},rc=j.risk_context||{},h=j.historical||{},b=h.bucket||{};
+    const badge=$('decisionVerdict');
+    badge.textContent=v.action||'—';
+    badge.style.color=VERDICT_COLORS[v.action]||'#8e9bab';
+    $('decisionCautions').textContent=(v.cautions||[]).join(' ');
+    $('decisionScore').textContent=s.value!=null?fmt(s.value,1):'—';
+    $('decisionScoreNote').textContent='нейтраль 50 · порог ±15 · long '+s.long_factors+' / short '+s.short_factors;
+    $('decisionRisk').textContent=rc.stop_distance_points_1_5x_atr!=null?fmt(rc.stop_distance_points_1_5x_atr,0)+' пт':'—';
+    $('decisionRiskNote').textContent='RR '+fmt(rc.risk_reward,2)+' · ATR15 '+fmt(rc.atr14_15m,0)+' · цель '+fmt(rc.target_points,0)+' пт';
+    $('decisionHistory').textContent=b.up_first_pct!=null?b.up_first_pct+'% до +target':'—';
+    const ci=b.up_first_ci95_pct||[];
+    let hn='примеров '+fmt(b.samples,0)+(ci.length?' · CI '+ci[0]+'–'+ci[1]+'%':'')+' · без касания '+fmt(b.no_hit_pct,1)+'%';
+    if((h.warnings||[]).length)hn+=' · '+h.warnings.join(' ');
+    $('decisionHistoryNote').textContent=hn;
+    $('decisionFactors').replaceChildren(...(j.factors||[]).map(f=>{
+      const row=document.createElement('tr');
+      row.insertCell().textContent=f.name;
+      row.insertCell().textContent=f.status;
+      const dir=row.insertCell();dir.textContent=dirLabel(f.direction);dir.style.color=f.direction>0?'#3ddc97':f.direction<0?'#ff6b6b':'var(--muted)';
+      row.insertCell().textContent=f.weight?fmt(f.weight,2):'—';
+      row.insertCell().textContent=f.explanation;
+      return row;
+    }));
+    $('decisionReasons').textContent=(v.reasons||[]).join(' · ');
+    $('decisionStatus').textContent='';
+    $('decisionUpdated').textContent='обновлено '+new Date().toLocaleTimeString('ru-RU')+' · '+(j.symbol||'');
+  }catch(e){
+    $('decisionStatus').textContent='решение недоступно: '+e.message;
+  }
+}
 async function init(){
   try{const s=await(await fetch('/backfill/status')).json();historyStart=s.from||null;}catch(e){}
   const i=await(await fetch('/api/instruments')).json();i.instruments.forEach(x=>{const o=document.createElement('option');o.value=x.symbol;o.textContent=x.symbol.replace('@MISX','').replace('@RTSX','');$('instrument').appendChild(o)});
@@ -576,7 +635,7 @@ async function init(){
   $('resetShift').onclick=()=>{setChartShift(0);scheduleChartRender()};
   $('zoomOut').onclick=()=>{setChartZoom(chartZoom/ZOOM_STEP);scheduleChartRender()};
   $('zoomIn').onclick=()=>{setChartZoom(chartZoom*ZOOM_STEP);scheduleChartRender()};
-  $('instrument').onchange=load;$('interval').onchange=load;
+  $('instrument').onchange=()=>{load();loadDecision()};$('interval').onchange=load;
   document.querySelectorAll('[data-range]').forEach(b=>b.onclick=()=>{document.querySelectorAll('[data-range]').forEach(x=>x.classList.remove('active'));b.classList.add('active');rangeDays=+b.dataset.range;$('interval').value=autoInterval(rangeDays);load()});
   document.querySelectorAll('[data-overlay]').forEach(b=>b.onclick=()=>{const k=b.dataset.overlay;activeOverlays.has(k)?activeOverlays.delete(k):activeOverlays.add(k);renderAll()});
   document.querySelectorAll('[data-study]').forEach(b=>b.onclick=()=>{currentStudy=b.dataset.study;renderAll()});
@@ -586,9 +645,10 @@ async function init(){
   document.addEventListener('keydown',e=>{if(e.key==='Escape')closeIndicatorInfo()});
   $('balancedPreset').onclick=()=>{activeOverlays.clear();['ema','bb','vwap'].forEach(x=>activeOverlays.add(x));currentStudy='rsi';renderAll()};
   $('clearIndicators').onclick=()=>{activeOverlays.clear();currentStudy='rsi';renderAll()};
+  $('refreshDecision').onclick=loadDecision;
   setInterval(async()=>{try{const s=await(await fetch('/backfill/status')).json();historyStart=s.from||historyStart;const fromLabel=historyStart?new Date(historyStart+'T00:00:00').toLocaleDateString('ru-RU'):'—';$('backfill').textContent=s.status==='done'?'История с '+fromLabel+' загружена':'Backfill с '+fromLabel+': '+s.status+' · '+(s.current||'');$('backfill').className='status '+(s.status==='done'?'ok':'')}catch(e){}},3000);
   $('interval').value=autoInterval(rangeDays);
-  await load();setInterval(load,30000);
+  await load();loadDecision();setInterval(load,30000);setInterval(loadDecision,60000);
 }
 window.addEventListener('resize',renderAll);init();
 </script>

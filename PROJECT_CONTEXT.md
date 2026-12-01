@@ -13,14 +13,15 @@
 
 | Модуль | Назначение |
 |---|---|
-| `main.py` | FastAPI-приложение: циклы сбора, `/health`, `/stats`, `/bars`, `/si_analysis` |
+| `main.py` | FastAPI-приложение: циклы сбора, `/health`, `/stats`, `/bars`, `/si_analysis`, `/api/decision/si` |
 | `finam.py` | `FinamClient` — REST Finam, retry и rate limit |
 | `moex.py` | `MoexClient` — свечи MOEX ISS |
 | `orderbook.py` | Сбор снимков стакана и очистка по сроку хранения |
-| `db.py` | Схема PostgreSQL, UPSERT свечей, снимки стакана |
+| `db.py` | Схема PostgreSQL, UPSERT свечей, снимки стакана, read-only выборки для движка решения |
 | `analysis.py` | EMA, RSI, ATR, волатильность, снапшоты Si |
+| `decision.py` | Движок решения по входу: факторы, скор 0–100, гейты, вердикт, исторические аналоги |
 | `research_api.py` | Read-only `/api/research` под токен |
-| `dashboard.py`, `static/` | HTML-дашборд |
+| `dashboard.py`, `static/` | HTML-дашборд с панелью «Решение по входу» |
 | `config.py` | Настройки из окружения |
 
 Таблицы: `candles` (ключ `ticker, timeframe, ts`) и `orderbook_snapshots` (ключ `ticker, collected_at`).
@@ -29,7 +30,7 @@
 
 | Модуль | Назначение |
 |---|---|
-| `server.py` | MCP-сервер и шесть read-only tools |
+| `server.py` | MCP-сервер и семь read-only tools, включая `get_si_entry_decision` |
 | `auth.py` | Проверка JWT от Keycloak, fail-closed |
 | `collector.py` | HTTP-клиент к коллектору, allowlist символов и интервалов |
 | `rate_limit.py` | Скользящий лимит запросов на subject токена |

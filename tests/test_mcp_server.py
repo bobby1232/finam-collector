@@ -26,6 +26,15 @@ class FakeCollector:
             }
         ]
 
+    async def decision(self, symbol, target_points, horizon_days):
+        return {
+            "symbol": symbol,
+            "target_points": target_points,
+            "horizon_days": horizon_days,
+            "verdict": {"action": "WAIT", "reasons": [], "cautions": []},
+            "score": {"value": 50.0},
+        }
+
 
 class StaticVerifier:
     async def verify_token(self, token):
@@ -123,6 +132,7 @@ def test_initialize_tools_list_and_stale_quote_call():
             "get_si_candles",
             "get_si_analysis",
             "get_si_oversold_research",
+            "get_si_entry_decision",
             "get_collector_health",
         }
         assert all(item["annotations"]["readOnlyHint"] for item in tools)
@@ -144,6 +154,40 @@ def test_initialize_tools_list_and_stale_quote_call():
         assert quote["is_fresh"] is False
         assert quote["data_quality_status"] == "stale"
         assert quote["price_semantics"].startswith("close-so-far")
+
+
+def test_entry_decision_tool_call_is_read_only():
+    app = create_server(settings(), FakeCollector(), StaticVerifier()).streamable_http_app(
+        streamable_http_path="/mcp",
+        stateless_http=True,
+        json_response=True,
+        host="testserver",
+    )
+    headers = {
+        "Authorization": "Bearer test-token",
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+    with TestClient(app) as client:
+        called = client.post(
+            "/mcp",
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {
+                    "name": "get_si_entry_decision",
+                    "arguments": {"symbol": "SI@CONT", "target_points": 300, "horizon_days": 2},
+                },
+            },
+        )
+        assert called.status_code == 200
+        content = called.json()["result"]["structuredContent"]
+        assert content["verdict"]["action"] == "WAIT"
+        assert content["target_points"] == 300
+        assert content["horizon_days"] == 2
+        assert "guarantee" in content["warning"]
 
 
 def test_rate_limit_rejects_second_tool_call():

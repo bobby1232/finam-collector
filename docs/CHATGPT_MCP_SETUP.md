@@ -136,6 +136,7 @@ curl -i https://home-server.taile968d8.ts.net/oauth/admin/
 - `get_si_candles`
 - `get_si_analysis`
 - `get_si_oversold_research`
+- `get_si_entry_decision`
 - `get_collector_health`
 
 ## Тестирование
@@ -196,7 +197,9 @@ Keycloak PostgreSQL содержит пользователей и OAuth-кон�
 ## Правила безопасности
 
 - Funnel публикует только gateway `8765`.
-- MCP допускает только шесть read-only tools и только два SI symbol.
+- MCP допускает только семь read-only tools и только два SI symbol. `get_si_entry_decision`
+  возвращает описательную оценку входа (гейты, факторы, скор, вердикт, исторические
+  аналоги); это не торговый сигнал и не рекомендация, и так его и описывать.
 - Лимит свечей — 500; HTTP timeout — 10 секунд; rate limit — 60 запросов в минуту на subject.
 - Нет прямого подключения к БД, торговых методов или доступа к брокерским токенам.
 - Нельзя называть последнюю минутную свечу биржевым тиком или гарантированно real-time ценой.
