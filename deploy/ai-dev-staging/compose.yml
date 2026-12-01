@@ -1,0 +1,33 @@
+services:
+  fixture:
+    image: "${AI_DEV_IMAGE:?Set an approved image digest}"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 10
+    entrypoint: ["python", "/fixture.py"]
+    volumes:
+      - ./fixture.py:/fixture.py:ro
+    read_only: true
+    cap_drop: [ALL]
+    networks: [fixture]
+  mcp:
+    image: "${AI_DEV_IMAGE:?Set an approved image digest}"
+    environment:
+      MCP_HOST: 0.0.0.0
+      MCP_RESOURCE_URL: http://127.0.0.1:18765/mcp
+      OAUTH_ISSUER_URL: http://127.0.0.1:18765/fixture-issuer
+      COLLECTOR_BASE_URL: http://fixture:8080
+      NO_PROXY: fixture,localhost,127.0.0.1
+      no_proxy: fixture,localhost,127.0.0.1
+      HTTP_TIMEOUT_SECONDS: "3"
+    ports: ["127.0.0.1:18765:8000"]
+    depends_on: [fixture]
+    networks: [fixture, publish]
+    read_only: true
+    cap_drop: [ALL]
+networks:
+  fixture:
+    internal: true
+  publish: {}
