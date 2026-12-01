@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -94,6 +94,36 @@ class CollectorClient:
             raise CollectorError("Collector bars field is invalid")
         normalized = sorted((normalize_bar(x) for x in bars), key=lambda x: x["timestamp"])
         return normalized[-limit:]
+
+    async def instruments(self) -> list[str]:
+        payload = await self._get("/api/instruments")
+        return sorted(
+            {
+                item["symbol"]
+                for item in payload.get("instruments", [])
+                if item.get("timeframe") == "TIME_FRAME_M1"
+            }
+        )
+
+    async def market_bars(
+        self, symbol: str, interval: str, days: int, limit: int
+    ) -> dict[str, Any]:
+        return await self._get(
+            "/api/analytics/candles",
+            params={"symbol": symbol, "interval": interval, "days": days, "limit": limit},
+        )
+
+    async def minute_coverage(self, symbol: str, day: date) -> dict[str, Any]:
+        return await self._get(
+            "/api/market/coverage/minutes", params={"symbol": symbol, "day": day.isoformat()}
+        )
+
+    async def latest_minute(self, symbol: str) -> dict[str, Any] | None:
+        payload = await self._get(
+            "/bars", params={"symbol": symbol, "timeframe": "TIME_FRAME_M1", "limit": 1}
+        )
+        bars = payload["bars"]
+        return normalize_bar(bars[0]) if bars else None
 
     async def health(self) -> dict[str, Any]:
         return await self._get("/health")

@@ -134,6 +134,13 @@ def test_initialize_tools_list_and_stale_quote_call():
             "get_si_oversold_research",
             "get_si_entry_decision",
             "get_collector_health",
+            "get_quote",
+            "get_candles",
+            "get_rsi",
+            "get_analysis",
+            "get_market_overview",
+            "get_correlation",
+            "get_rebound_research",
         }
         assert all(item["annotations"]["readOnlyHint"] for item in tools)
 

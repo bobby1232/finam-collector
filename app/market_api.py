@@ -5,7 +5,7 @@ from typing import Literal
 import httpx
 from fastapi import APIRouter, HTTPException, Query
 
-from .config import DATABASE_URL, MARKET_DATA_SYMBOLS, ORDERBOOK_SYMBOLS
+from .config import DATABASE_URL, INSTRUMENTS, MARKET_DATA_SYMBOLS, ORDERBOOK_SYMBOLS
 from .db import Database
 from .moex import MOSCOW, MoexClient
 
@@ -60,28 +60,39 @@ async def si_coverage(start: date, end: date):
 
 @router.get("/coverage/si/minutes")
 async def si_minute_coverage(day: date):
+    return await minute_coverage("SI@CONT", day)
+
+
+@router.get("/coverage/minutes")
+async def instrument_minute_coverage(symbol: str, day: date):
+    if not any(x.symbol == symbol and x.timeframe == "TIME_FRAME_M1" for x in INSTRUMENTS):
+        raise HTTPException(404, "Minute instrument is not configured")
+    return await minute_coverage(symbol, day)
+
+
+async def minute_coverage(symbol: str, day: date):
     if day >= datetime.now(MOSCOW).date():
         raise HTTPException(422, "Coverage is available through the previous Moscow calendar day")
     moex = MoexClient()
     try:
         # Compare the same clock minutes with published ISS candles. Market
         # halts and minutes without trades do not create false positives.
-        reference = await moex.minute_bars("SI@CONT", day)
+        reference = await moex.minute_bars(symbol, day)
         local = await asyncio.to_thread(
             Database(DATABASE_URL).candle_timestamps,
-            "SI@CONT",
+            symbol,
             _midnight(day),
             _midnight(day + timedelta(days=1)),
         )
-    except (httpx.HTTPError, ValueError, KeyError) as exc:
+    except (httpx.HTTPError, ValueError, KeyError, RuntimeError) as exc:
         raise HTTPException(502, "MOEX minute reference is unavailable") from exc
     finally:
         await moex.close()
     expected = {datetime.fromisoformat(bar["timestamp"]) for bar in reference}
     return {
-        "symbol": "SI@CONT",
+        "symbol": symbol,
         "date": day,
-        "reference_contract": reference[0]["contract"] if reference else None,
+        "reference_contract": reference[0].get("contract") if reference else None,
         "moex_minutes": len(expected),
         "stored_minutes": len(local),
         "matching_minutes": len(expected.intersection(local)),

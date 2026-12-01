@@ -182,4 +182,7 @@ def backfill_start_for(symbol: str, global_start: date) -> date:
 
 # Instruments Finam does not list (404 on /v1/instruments): skip the Finam live sync
 # without marking the collector degraded and let MOEX backfill own the whole series.
-MOEX_ONLY_SYMBOLS = parse_market_symbols(os.getenv("MOEX_ONLY_SYMBOLS", ""), "MOEX_ONLY_SYMBOLS")
+MOEX_ONLY_SYMBOLS = parse_market_symbols(
+    os.getenv("MOEX_ONLY_SYMBOLS", "CNYRUB_TOM@CETS"), "MOEX_ONLY_SYMBOLS"
+)
+MOEX_POLL_SECONDS = max(60, int(os.getenv("MOEX_POLL_SECONDS", "120")))
