@@ -123,14 +123,14 @@ class FinamClient:
 
         raise RuntimeError("unreachable")
 
-    async def _get_token(self, rejected_token: str | None = None) -> str:
+    async def get_token(self, rejected_token: str | None = None) -> str:
         async with self._auth_lock:
             if self.token and self.token != rejected_token:
                 return self.token
             return await self.auth()
 
     async def _get(self, path: str, params: dict[str, str] | None = None) -> dict[str, Any]:
-        token = await self._get_token()
+        token = await self.get_token()
         response = await self._request_with_retry(
             "GET",
             path,
@@ -138,7 +138,7 @@ class FinamClient:
             headers={"Authorization": f"Bearer {token}"},
         )
         if response.status_code == 401:
-            token = await self._get_token(rejected_token=token)
+            token = await self.get_token(rejected_token=token)
             response = await self._request_with_retry(
                 "GET",
                 path,
@@ -165,6 +165,19 @@ class FinamClient:
             },
         )
         return data.get("bars", [])
+
+    async def latest_trades(self, symbol: str) -> list[dict[str, Any]]:
+        data = await self._get(f"/v1/instruments/{quote(symbol, safe='@')}/trades/latest")
+        if data.get("symbol") != symbol or not isinstance(data.get("trades", []), list):
+            raise ValueError(f"Invalid Finam trades for {symbol}")
+        return data.get("trades", [])
+
+    async def last_quote(self, symbol: str) -> dict[str, Any]:
+        data = await self._get(f"/v1/instruments/{quote(symbol, safe='@')}/quotes/latest")
+        value = data.get("quote")
+        if not isinstance(value, dict) or value.get("symbol") != symbol:
+            raise ValueError(f"Invalid Finam quote for {symbol}")
+        return value
 
     async def orderbook(self, symbol: str) -> list[dict[str, Any]]:
         symbol_path = quote(symbol, safe="@")

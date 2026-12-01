@@ -5,6 +5,10 @@
 
 ## Активные задачи
 
+### Сдвиг графика и покрытие данных Si
+
+- Ветка `ai/chart-right-space`. Перетаскивание и масштабирование графика, метки ролловеров, хранение сделок и OI по контрактам Si, покрытие по итогам MOEX и SSL-контекст для НУЦ Минцифры.
+
 ### [PR #2] Validate and publish Finam MCP in isolated staging
 
 - Ветка: `ai/finam-staging-pilot` — draft, mergeable, 3 коммита, 4 файла.

@@ -1,8 +1,9 @@
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 import psycopg
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 
@@ -22,6 +23,7 @@ CREATE TABLE IF NOT EXISTS candles (
 );
 
 ALTER TABLE candles ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'finam';
+ALTER TABLE candles ADD COLUMN IF NOT EXISTS contract TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_candles_ticker_tf_ts
 ON candles (ticker, timeframe, ts DESC);
@@ -44,11 +46,31 @@ CREATE TABLE IF NOT EXISTS orderbook_snapshots (
 
 CREATE INDEX IF NOT EXISTS idx_orderbook_snapshots_collected_at
 ON orderbook_snapshots (collected_at);
+
+CREATE TABLE IF NOT EXISTS market_trades (
+    ticker TEXT NOT NULL,
+    trade_id TEXT NOT NULL,
+    ts TIMESTAMPTZ NOT NULL,
+    price NUMERIC NOT NULL,
+    size NUMERIC NOT NULL,
+    side TEXT,
+    open_interest NUMERIC,
+    PRIMARY KEY (ticker, trade_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_market_trades_time ON market_trades (ticker, ts DESC, trade_id);
+
+CREATE TABLE IF NOT EXISTS open_interest_samples (
+    ticker TEXT NOT NULL,
+    ts TIMESTAMPTZ NOT NULL,
+    open_interest NUMERIC NOT NULL,
+    PRIMARY KEY (ticker, ts)
+);
 """
 
 UPSERT_SQL = """
-INSERT INTO candles (ticker, timeframe, ts, open, high, low, close, volume, source, updated_at)
-VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
+INSERT INTO candles (ticker, timeframe, ts, open, high, low, close, volume, source, contract, updated_at)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
 ON CONFLICT (ticker, timeframe, ts)
 DO UPDATE SET
     open = EXCLUDED.open,
@@ -57,7 +79,11 @@ DO UPDATE SET
     close = EXCLUDED.close,
     volume = EXCLUDED.volume,
     source = EXCLUDED.source,
-    updated_at = NOW();
+    contract = COALESCE(EXCLUDED.contract, candles.contract),
+    updated_at = NOW()
+WHERE candles.source <> 'finam'
+   OR (EXCLUDED.source = 'finam'
+       AND (candles.contract IS NULL OR EXCLUDED.contract IS NULL OR candles.contract = EXCLUDED.contract));
 """
 
 
@@ -113,13 +139,15 @@ class Database:
                 _num(bar["close"]),
                 _num(bar["volume"]) if bar.get("volume") is not None else None,
                 source,
+                bar.get("contract"),
             )
         rows = [unique_rows[ts] for ts in sorted(unique_rows)]
         with psycopg.connect(self.url) as conn:
             with conn.cursor() as cur:
                 cur.executemany(UPSERT_SQL, rows)
+                written = cur.rowcount
             conn.commit()
-        return len(rows)
+        return written
 
     def latest_timestamp(self, ticker: str, timeframe: str):
         with psycopg.connect(self.url) as conn:
@@ -357,3 +385,132 @@ class Database:
                     }
                     for r in cur.fetchall()
                 ]
+
+    def save_trades(self, ticker: str, trades: list[dict[str, Any]]) -> None:
+        if not trades:
+            return
+        rows = [
+            (ticker, t["trade_id"], t["timestamp"], t["price"], t["size"], t["side"], t["open_interest"])
+            for t in trades
+        ]
+        with psycopg.connect(self.url) as conn, conn.cursor() as cur:
+            cur.executemany(
+                """
+                INSERT INTO market_trades (ticker, trade_id, ts, price, size, side, open_interest)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (ticker, trade_id) DO UPDATE SET
+                    side = COALESCE(market_trades.side, EXCLUDED.side),
+                    open_interest = COALESCE(market_trades.open_interest, EXCLUDED.open_interest)
+                WHERE (market_trades.open_interest IS NULL AND EXCLUDED.open_interest IS NOT NULL)
+                   OR (market_trades.side IS NULL AND EXCLUDED.side IS NOT NULL)
+                """,
+                rows,
+            )
+
+    def save_open_interest(self, ticker: str, ts: datetime, value: Decimal) -> None:
+        with psycopg.connect(self.url) as conn:
+            conn.execute(
+                """
+                INSERT INTO open_interest_samples (ticker, ts, open_interest)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (ticker, ts) DO UPDATE SET open_interest = EXCLUDED.open_interest
+                """,
+                (ticker, ts, value),
+            )
+
+    def candle_timestamps(self, ticker: str, start: datetime, end: datetime) -> set[datetime]:
+        with psycopg.connect(self.url) as conn:
+            return {row[0] for row in conn.execute(
+                """
+                SELECT ts FROM candles
+                WHERE ticker=%s AND timeframe='TIME_FRAME_M1' AND ts >= %s AND ts < %s
+                """,
+                (ticker, start, end),
+            )}
+
+    def market_contracts(self) -> list[str]:
+        with psycopg.connect(self.url) as conn:
+            return [row[0] for row in conn.execute(
+                """
+                SELECT DISTINCT ticker FROM market_trades
+                UNION SELECT DISTINCT ticker FROM open_interest_samples
+                UNION SELECT DISTINCT ticker FROM orderbook_snapshots
+                UNION SELECT DISTINCT contract FROM candles
+                      WHERE ticker='SI@CONT' AND contract IS NOT NULL
+                ORDER BY ticker
+                """
+            )]
+
+    def market_history(
+        self, ticker: str, kind: str, start: datetime, end: datetime,
+        limit: int, after: datetime | None, after_trade_id: str | None,
+    ) -> list[dict[str, Any]]:
+        # Fixed statements only. The values come from the HTTP request.
+        queries = {
+            "trades": """
+                SELECT ts AS timestamp, trade_id, price::text, size::text, side, open_interest::text
+                FROM market_trades WHERE ticker=%(ticker)s AND ts >= %(start)s AND ts < %(end)s
+                AND (%(after)s::timestamptz IS NULL OR (ts, trade_id) > (%(after)s, %(trade_id)s))
+                ORDER BY ts, trade_id LIMIT %(limit)s
+            """,
+            "open-interest": """
+                SELECT ts AS timestamp, open_interest::text
+                FROM open_interest_samples WHERE ticker=%(ticker)s AND ts >= %(start)s AND ts < %(end)s
+                AND (%(after)s::timestamptz IS NULL OR ts > %(after)s)
+                ORDER BY ts LIMIT %(limit)s
+            """,
+            "orderbook": """
+                SELECT collected_at AS timestamp, levels
+                FROM orderbook_snapshots
+                WHERE ticker=%(ticker)s AND collected_at >= %(start)s AND collected_at < %(end)s
+                AND (%(after)s::timestamptz IS NULL OR collected_at > %(after)s)
+                ORDER BY collected_at LIMIT %(limit)s
+            """,
+        }
+        with psycopg.connect(self.url, row_factory=dict_row) as conn:
+            return list(conn.execute(queries[kind], {
+                "ticker": ticker, "start": start, "end": end, "limit": limit,
+                "after": after, "trade_id": after_trade_id,
+            }))
+
+    def daily_candle_coverage(
+        self, ticker: str, start: datetime, end: datetime
+    ) -> dict[date, int]:
+        with psycopg.connect(self.url) as conn:
+            return dict(conn.execute(
+                """
+                SELECT (ts AT TIME ZONE 'Europe/Moscow')::date AS trading_date, COUNT(*)
+                FROM candles
+                WHERE ticker=%s AND timeframe='TIME_FRAME_M1' AND ts >= %s AND ts < %s
+                GROUP BY trading_date ORDER BY trading_date
+                """,
+                (ticker, start, end),
+            ))
+
+    def rollovers(self, ticker: str, start: datetime, end: datetime) -> list[dict[str, Any]]:
+        # Use the raw minute series, including a predecessor outside the chart window.
+        with psycopg.connect(self.url, row_factory=dict_row) as conn:
+            return list(conn.execute(
+                """
+                WITH previous AS (
+                    SELECT ts, contract
+                    FROM candles
+                    WHERE ticker=%(ticker)s AND timeframe='TIME_FRAME_M1' AND ts < %(start)s
+                    ORDER BY ts DESC LIMIT 1
+                ), observed AS (
+                    SELECT * FROM previous
+                    UNION ALL
+                    SELECT ts, contract
+                    FROM candles WHERE ticker=%(ticker)s AND timeframe='TIME_FRAME_M1'
+                    AND ts >= %(start)s AND ts <= %(end)s
+                ), compared AS (
+                    SELECT ts AS timestamp, contract,
+                           LAG(contract) OVER (ORDER BY ts) AS previous_contract
+                    FROM observed
+                )
+                SELECT * FROM compared
+                WHERE contract <> previous_contract AND timestamp >= %(start)s
+                ORDER BY timestamp
+                """,
+                {"ticker": ticker, "start": start, "end": end},
+            ))

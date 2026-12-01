@@ -15,14 +15,20 @@ from .config import (
     FINAM_MAX_REQUESTS_PER_SECOND,
     FINAM_SECRET,
     INSTRUMENTS,
+    MARKET_DATA_SYMBOLS,
+    OPEN_INTEREST_POLL_SECONDS,
     ORDERBOOK_POLL_SECONDS,
     ORDERBOOK_RETENTION_DAYS,
     ORDERBOOK_SYMBOLS,
     POLL_SECONDS,
+    SI_CURRENT_CONTRACT,
+    SI_ROLLOVER_AT,
 )
 from .db import Database, INTERVALS
 from .finam import FinamClient
-from .moex import MoexClient
+from .market_data import collect_open_interest, collect_trades
+from .market_api import router as market_router
+from .moex import MOSCOW, MoexClient
 from .orderbook import collect_orderbooks
 from .analysis import build_si_analysis, build_technical_snapshot, build_si_extended_snapshot
 
@@ -49,6 +55,21 @@ state = {
             for symbol in ORDERBOOK_SYMBOLS
         },
     },
+    "market_data": {
+        "enabled": bool(MARKET_DATA_SYMBOLS),
+        "connected": False,
+        "disconnects": 0,
+        "last_disconnect": None,
+        "last_stream_error": None,
+        "open_interest_poll_seconds": OPEN_INTEREST_POLL_SECONDS,
+        "instruments": {
+            symbol: {
+                "last_trade": None, "last_open_interest": None,
+                "open_interest_error": None, "replay_error": None,
+            }
+            for symbol in MARKET_DATA_SYMBOLS
+        },
+    },
     "backfill": {
         "enabled": BACKFILL_ENABLED,
         "from": BACKFILL_FROM,
@@ -64,7 +85,7 @@ state = {
 
 FINAM_LIVE_SYMBOLS = {
     "BR@CONT": "BRV6@RTSX",
-    "SI@CONT": "SiZ6@RTSX",
+    "SI@CONT": SI_CURRENT_CONTRACT,
 }
 
 
@@ -82,8 +103,15 @@ async def sync_one(db: Database, finam: FinamClient, symbol: str, timeframe: str
     else:
         start = max(latest - timedelta(hours=1), max_start)
 
+    if symbol == "SI@CONT" and SI_ROLLOVER_AT is not None:
+        start = max(start, SI_ROLLOVER_AT)
+        if start >= now:
+            return
+
     finam_symbol = FINAM_LIVE_SYMBOLS.get(symbol, symbol)
     bars = await finam.bars(finam_symbol, timeframe, start, now)
+    if symbol in FINAM_LIVE_SYMBOLS:
+        bars = [{**bar, "contract": finam_symbol} for bar in bars]
     written = await asyncio.to_thread(db.upsert_bars, symbol, timeframe, bars, "finam")
 
     volume_present = sum(1 for b in bars if b.get("volume") is not None)
@@ -184,6 +212,8 @@ async def backfill_instrument(
     semaphore: asyncio.Semaphore,
 ) -> bool:
     symbol = instrument.symbol
+    # Refresh the historical contract labels on existing installations once.
+    checkpoint_key = "SI@CONT:contract-provenance-v1" if symbol == "SI@CONT" else symbol
     progress = {
         "status": "running",
         "current": None,
@@ -193,12 +223,10 @@ async def backfill_instrument(
     }
     state["backfill"]["instruments"][symbol] = progress
 
-    completed = await asyncio.to_thread(
-        db.ensure_backfill_window, symbol, start_date
-    )
-    day = max(start_date, completed + timedelta(days=1))
-
+    day = start_date
     try:
+        completed = await asyncio.to_thread(db.ensure_backfill_window, checkpoint_key, start_date)
+        day = max(start_date, completed + timedelta(days=1))
         while day <= cutoff:
             progress["current"] = day.isoformat()
 
@@ -225,7 +253,7 @@ async def backfill_instrument(
 
             # Checkpoint every successfully processed calendar day, including weekends.
             await asyncio.to_thread(
-                db.mark_backfill_completed, symbol, start_date, day
+                db.mark_backfill_completed, checkpoint_key, start_date, day
             )
             progress["days_done"] += 1
             state["backfill"]["days_done"] += 1
@@ -249,49 +277,50 @@ async def backfill_instrument(
         return False
 
 
-async def backfill_loop():
+async def backfill_loop(db: Database):
     if not BACKFILL_ENABLED:
         return
 
-    db = Database(DATABASE_URL)
     moex = MoexClient()
     try:
         start_date = datetime.fromisoformat(BACKFILL_FROM).date()
-        # FINAM owns the most recent 7 days; MOEX is used only for the deep-history gap.
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).date()
-        state["backfill"]["status"] = "running"
-        state["backfill"]["instruments"] = {}
-        semaphore = asyncio.Semaphore(BACKFILL_CONCURRENCY)
+        while True:
+            # FINAM owns the most recent 7 days; MOEX is used only for the deep-history gap.
+            cutoff = (datetime.now(MOSCOW) - timedelta(days=7)).date()
+            state["backfill"].update(status="running", days_done=0, rows_written=0, last_error=None)
+            state["backfill"]["instruments"] = {}
+            semaphore = asyncio.Semaphore(BACKFILL_CONCURRENCY)
 
-        instruments = [
-            instrument
-            for instrument in INSTRUMENTS
-            if instrument.timeframe == "TIME_FRAME_M1"
-        ]
+            instruments = [
+                instrument
+                for instrument in INSTRUMENTS
+                if instrument.timeframe == "TIME_FRAME_M1"
+            ]
 
-        results = await asyncio.gather(
-            *[
-                backfill_instrument(
-                    db,
-                    moex,
-                    instrument,
-                    start_date,
-                    cutoff,
-                    semaphore,
-                )
-                for instrument in instruments
-            ],
-            return_exceptions=False,
-        )
+            results = await asyncio.gather(
+                *[
+                    backfill_instrument(
+                        db,
+                        moex,
+                        instrument,
+                        start_date,
+                        cutoff,
+                        semaphore,
+                    )
+                    for instrument in instruments
+                ],
+                return_exceptions=False,
+            )
 
-        state["backfill"]["current"] = None
-        state["backfill"]["status"] = "done" if all(results) else "partial_error"
-        log.info(
-            "Backfill finished status=%s rows_written=%s concurrency=%s",
-            state["backfill"]["status"],
-            state["backfill"]["rows_written"],
-            BACKFILL_CONCURRENCY,
-        )
+            state["backfill"]["current"] = None
+            state["backfill"]["status"] = "done" if all(results) else "partial_error"
+            log.info(
+                "Backfill finished status=%s rows_written=%s concurrency=%s",
+                state["backfill"]["status"],
+                state["backfill"]["rows_written"],
+                BACKFILL_CONCURRENCY,
+            )
+            await asyncio.sleep(3600 if all(results) else 300)
     finally:
         await moex.close()
 
@@ -333,7 +362,7 @@ async def lifespan(app: FastAPI):
     finam = FinamClient(FINAM_SECRET, max_requests_per_second=FINAM_MAX_REQUESTS_PER_SECOND)
     tasks = [
         asyncio.create_task(collector_loop(db, finam)),
-        asyncio.create_task(backfill_loop()),
+        asyncio.create_task(backfill_loop(db)),
         asyncio.create_task(log_gmkn_snapshot_once()),
         asyncio.create_task(log_si_snapshot_once()),
         asyncio.create_task(log_rosn_snapshot_once()),
@@ -342,6 +371,12 @@ async def lifespan(app: FastAPI):
         tasks.append(
             asyncio.create_task(collect_orderbooks(db, finam, state["orderbook"]["instruments"]))
         )
+    if MARKET_DATA_SYMBOLS:
+        market_data = state["market_data"]
+        tasks.extend((
+            asyncio.create_task(collect_trades(db, finam, market_data)),
+            asyncio.create_task(collect_open_interest(db, finam, market_data["instruments"])),
+        ))
     try:
         yield
     finally:
@@ -450,11 +485,18 @@ async def api_candles(
         max_points,
         interval,
     )
+    rollovers = []
+    if symbol == "SI@CONT" and timeframe == "TIME_FRAME_M1" and rows:
+        rollovers = await asyncio.to_thread(
+            db.rollovers, symbol, parse_iso(start) or rows[0]["timestamp"],
+            parse_iso(end) or rows[-1]["timestamp"],
+        )
     return {
         "symbol": symbol,
         "timeframe": timeframe,
         "interval": interval,
         "bars": rows,
+        "rollovers": rollovers,
     }
 
 
@@ -483,3 +525,5 @@ async def si_analysis():
 # Protected read-only research endpoints.
 from app.research_api import router as research_router
 app.include_router(research_router)
+
+app.include_router(market_router)

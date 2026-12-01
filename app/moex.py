@@ -1,6 +1,9 @@
 import asyncio
-from datetime import date, datetime, timezone
+import ssl
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -78,15 +81,90 @@ def si_candidate_secids(day: date) -> tuple[str, str]:
     return current, following
 
 
+MOEX_ROOT = Path(__file__).parent / "certs" / "moex-russian-trusted-root-ca.crt"
+FUTURES_CANDLES = "https://iss.moex.com/iss/engines/futures/markets/forts/securities"
+FUTURES_HISTORY = (
+    "https://iss.moex.com/iss/history/engines/futures/markets/forts/boards/RFUD/securities"
+)
+
+
 class MoexClient:
-    def __init__(self):
+    def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None):
+        tls = ssl.create_default_context()
+        tls.load_verify_locations(cafile=str(MOEX_ROOT))
         self.client = httpx.AsyncClient(
             timeout=30.0,
+            verify=tls,
+            transport=transport,
             headers={"User-Agent": "finam-collector/1.0 historical-backfill"},
         )
 
     async def close(self) -> None:
         await self.client.aclose()
+
+    async def _get(
+        self, url: str, params: dict[str, Any], *, allow_missing: bool = False
+    ) -> dict[str, Any] | None:
+        for attempt in range(5):
+            try:
+                response = await self.client.get(url, params=params)
+                if allow_missing and response.status_code == 404:
+                    return None
+                if response.status_code == 429 or response.status_code >= 500:
+                    response.raise_for_status()
+                break
+            except (httpx.RequestError, httpx.HTTPStatusError):
+                if attempt == 4:
+                    raise
+                await asyncio.sleep(min(5.0, 0.5 * (2**attempt)))
+        response.raise_for_status()
+        result = response.json()
+        if not isinstance(result, dict):
+            raise ValueError("Invalid MOEX ISS response")
+        return result
+
+    async def futures_daily(self, secid: str, start: date, end: date) -> list[dict[str, Any]]:
+        offset = 0
+        result = []
+        while True:
+            payload = await self._get(
+                f"{FUTURES_HISTORY}/{quote(secid, safe='')}.json",
+                {
+                    "from": start.isoformat(),
+                    "till": end.isoformat(),
+                    "start": offset,
+                    "history.columns": "TRADEDATE,NUMTRADES,OPENPOSITION",
+                    "iss.meta": "off",
+                },
+            )
+            table = payload["history"]
+            indexes = {name.lower(): i for i, name in enumerate(table["columns"])}
+            rows = table["data"]
+            for row in rows:
+                result.append(
+                    {
+                        "date": date.fromisoformat(row[indexes["tradedate"]]),
+                        "trade_count": row[indexes["numtrades"]],
+                        "open_interest": row[indexes["openposition"]],
+                    }
+                )
+            cursor = payload["history.cursor"]["data"]
+            if not rows or offset + len(rows) >= cursor[0][1]:
+                return result
+            offset += len(rows)
+
+    async def si_trading_dates(self, start: date, end: date) -> set[date]:
+        # Only dates with reported Si trades count, including weekend sessions.
+        contracts = {
+            secid
+            for i in range((end - start).days + 1)
+            for secid in si_candidate_secids(start + timedelta(days=i))
+        }
+        result = set()
+        for secid in sorted(contracts):
+            rows = await self.futures_daily(secid, start, end)
+            result.update(row["date"] for row in rows if row["trade_count"])
+        return result
 
     async def _fetch(
         self,
@@ -99,42 +177,23 @@ class MoexClient:
         start = 0
 
         while True:
-            response = None
-            last_error: Exception | None = None
-            for attempt in range(5):
-                try:
-                    response = await self.client.get(
-                        url,
-                        params={
-                            "from": date_from.isoformat(),
-                            "till": date_to.isoformat(),
-                            "interval": 1,
-                            "start": start,
-                            "iss.meta": "off",
-                            "iss.only": "candles",
-                        },
-                    )
-                    if response.status_code == 404:
-                        return []
-                    if response.status_code == 429 or response.status_code >= 500:
-                        raise httpx.HTTPStatusError(
-                            f"MOEX transient HTTP {response.status_code}",
-                            request=response.request,
-                            response=response,
-                        )
-                    response.raise_for_status()
-                    last_error = None
-                    break
-                except (httpx.RequestError, httpx.HTTPStatusError) as exc:
-                    last_error = exc
-                    if attempt == 4:
-                        raise
-                    await asyncio.sleep(min(5.0, 0.5 * (2 ** attempt)))
-
+            response = await self._get(
+                url,
+                {
+                    "from": date_from.isoformat(),
+                    "till": date_to.isoformat(),
+                    "interval": 1,
+                    "start": start,
+                    "iss.meta": "off",
+                    "iss.only": "candles",
+                },
+                allow_missing=True,
+            )
             if response is None:
-                raise RuntimeError(f"MOEX request failed for {symbol}") from last_error
-
-            payload = response.json().get("candles", {})
+                if start:
+                    raise ValueError(f"MOEX candle pagination failed for {symbol}")
+                return []
+            payload = response["candles"]
             columns = payload.get("columns", [])
             data = payload.get("data", [])
             if not data:
@@ -143,15 +202,13 @@ class MoexClient:
             index = {name: i for i, name in enumerate(columns)}
             required = {"begin", "open", "high", "low", "close", "volume"}
             if not required.issubset(index):
-                raise RuntimeError(
-                    f"Unexpected MOEX candle columns for {symbol}: {columns}"
-                )
+                raise RuntimeError(f"Unexpected MOEX candle columns for {symbol}: {columns}")
 
             for row in data:
                 begin = datetime.fromisoformat(str(row[index["begin"]]))
                 if begin.tzinfo is None:
                     begin = begin.replace(tzinfo=MOSCOW)
-                begin_utc = begin.astimezone(timezone.utc)
+                begin_utc = begin.astimezone(UTC)
 
                 result.append(
                     {
@@ -191,14 +248,11 @@ class MoexClient:
         best_score = -1.0
 
         for secid in candidates:
-            url = (
-                "https://iss.moex.com/iss/engines/futures/markets/forts/"
-                f"securities/{secid}/candles.json"
-            )
+            url = f"{FUTURES_CANDLES}/{secid}/candles.json"
             bars = await self._fetch(url, f"{symbol}/{secid}", day, day)
             score = self._volume_score(bars)
             if bars and score > best_score:
-                best_bars = bars
+                best_bars = [{**bar, "contract": f"{secid}@RTSX"} for bar in bars]
                 best_score = score
 
         return best_bars
@@ -230,7 +284,14 @@ class MoexClient:
             )
 
         cfg = MOEX_INSTRUMENTS.get(symbol)
-        if not cfg:
-            raise RuntimeError(f"No MOEX backfill mapping for {symbol}")
-
-        return await self._fetch(cfg["url"], symbol, date_from, date_to)
+        if cfg:
+            return await self._fetch(cfg["url"], symbol, date_from, date_to)
+        secid, _, mic = symbol.partition("@")
+        if mic == "RTSX":
+            return await self._fetch(
+                f"{FUTURES_CANDLES}/{quote(secid, safe='')}/candles.json",
+                symbol,
+                date_from,
+                date_to,
+            )
+        raise RuntimeError(f"No MOEX backfill mapping for {symbol}")
