@@ -111,7 +111,14 @@ def parse_market_symbols(raw: str, setting: str) -> tuple[str, ...]:
     symbols = tuple(dict.fromkeys(filter(None, entries)))
     for symbol in symbols:
         ticker, separator, mic = symbol.partition("@")
-        if not separator or not ticker or not mic or mic == "CONT" or "@" in mic or any(map(str.isspace, symbol)):
+        if (
+            not separator
+            or not ticker
+            or not mic
+            or mic == "CONT"
+            or "@" in mic
+            or any(map(str.isspace, symbol))
+        ):
             raise RuntimeError(f"Invalid {setting} item: {symbol!r}; expected ticker@mic")
     return symbols
 
@@ -129,8 +136,7 @@ if SI_ROLLOVER_AT is not None and SI_ROLLOVER_AT.tzinfo is None:
     raise RuntimeError("SI_ROLLOVER_AT must include a UTC offset")
 _si_contracts = tuple(
     dict.fromkeys(
-        x.symbol for x in INSTRUMENTS
-        if x.symbol.startswith("Si") and x.symbol.endswith("@RTSX")
+        x.symbol for x in INSTRUMENTS if x.symbol.startswith("Si") and x.symbol.endswith("@RTSX")
     )
 )
 if any(x.symbol == "SI@CONT" for x in INSTRUMENTS):
@@ -172,3 +178,8 @@ BACKFILL_FROM_OVERRIDES = parse_backfill_overrides(os.getenv("BACKFILL_FROM_OVER
 
 def backfill_start_for(symbol: str, global_start: date) -> date:
     return BACKFILL_FROM_OVERRIDES.get(symbol, global_start)
+
+
+# Instruments Finam does not list (404 on /v1/instruments): skip the Finam live sync
+# without marking the collector degraded and let MOEX backfill own the whole series.
+MOEX_ONLY_SYMBOLS = parse_market_symbols(os.getenv("MOEX_ONLY_SYMBOLS", ""), "MOEX_ONLY_SYMBOLS")
