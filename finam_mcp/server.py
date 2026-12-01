@@ -4,6 +4,7 @@ import logging
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -41,6 +42,10 @@ def _age_seconds(timestamp: str | None, now: datetime | None = None) -> float | 
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
     return max(0.0, ((now or _now()) - parsed).total_seconds())
+
+
+IMAGE_REVISION_FILE = Path("/app/.image-revision")
+IMAGE_REVISION = IMAGE_REVISION_FILE.read_text().strip() if IMAGE_REVISION_FILE.is_file() else None
 
 
 def create_server(
@@ -94,6 +99,7 @@ def create_server(
                 {
                     "status": "ok" if ready else "degraded",
                     "oauth_required": True,
+                    "image_revision": IMAGE_REVISION,
                     "collector_status": health.get("status"),
                     "poll_seconds": health.get("poll_seconds"),
                     "cycle_running": health.get("cycle_running"),
@@ -106,7 +112,10 @@ def create_server(
                 status_code=200 if ready else 503,
             )
         except CollectorError:
-            return JSONResponse({"status": "unavailable", "oauth_required": True}, status_code=503)
+            return JSONResponse(
+                {"status": "unavailable", "oauth_required": True, "image_revision": IMAGE_REVISION},
+                status_code=503,
+            )
 
     @server.tool(
         description=(

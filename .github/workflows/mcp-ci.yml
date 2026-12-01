@@ -1,25 +1,9 @@
 name: MCP CI
 
 on:
-  push:
-    paths:
-      - "app/**"
-      - "finam_mcp/**"
-      - "tests/**"
-      - "requirements.txt"
-      - "requirements-mcp*.txt"
-      - "Dockerfile.mcp"
-      - "deploy/finam-mcp/**"
-      - ".github/workflows/mcp-ci.yml"
+  push: {}
   pull_request:
-    paths:
-      - "app/**"
-      - "finam_mcp/**"
-      - "tests/**"
-      - "requirements.txt"
-      - "requirements-mcp*.txt"
-      - "Dockerfile.mcp"
-      - "deploy/finam-mcp/**"
+    branches: [main]
 
 permissions:
   contents: read
@@ -53,6 +37,7 @@ jobs:
         with:
           context: .
           file: Dockerfile.mcp
+          build-args: SOURCE_COMMIT=${{ github.sha }}
           tags: finam-mcp:ci
           push: false
           load: true
@@ -63,3 +48,65 @@ jobs:
           exit-code: "1"
           severity: CRITICAL,HIGH
           ignore-unfixed: true
+
+
+  collector-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build --build-arg PRODUCTION_BUILD=1 --build-arg SOURCE_COMMIT="$GITHUB_SHA" -t finam-collector:ci .
+      - uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: finam-collector:ci
+          format: table
+          exit-code: "1"
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+      - name: Save scanned image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker save finam-collector:ci | gzip -1 > "$RUNNER_TEMP/finam-collector.tar.gz"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: production-collector-image-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/finam-collector.tar.gz
+          retention-days: 1
+
+  publish-production:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, image, collector-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: production-collector-image-${{ github.run_attempt }}
+          path: ${{ runner.temp }}
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the scanned image and record its digest
+        run: |
+          set -euo pipefail
+          gzip -dc "$RUNNER_TEMP/finam-collector.tar.gz" | docker load
+          revision=$(docker image inspect finam-collector:ci --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')
+          test "$revision" = "$GITHUB_SHA"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-production"
+          ref="$image:$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker tag finam-collector:ci "$ref"
+          docker push "$ref"
+          digest=$(docker image inspect "$ref" | jq -er --arg image "$image" '.[0].RepoDigests[] | select(startswith($image + "@sha256:"))')
+          jq -n --arg sha "$GITHUB_SHA" --arg image "$digest" '{sha:$sha,image:$image}' > "$RUNNER_TEMP/production-release.json"
+          printf 'Production candidate %s\n\nCollector image %s\n' "$GITHUB_SHA" "$digest" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: production-release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/production-release.json
+          retention-days: 30
