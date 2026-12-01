@@ -39,6 +39,11 @@ BACKFILL_FROM_OVERRIDES=CNYRUB_TOM@CETS=2023-12-01
   override the global `BACKFILL_FROM` for those instruments only. In the example above the
   spot pair backfills three years of history while Si/GAZP checkpoints stay untouched.
   Changing an entry resets only that instrument's checkpoint.
+- `MOEX_ONLY_SYMBOLS=CNYRUB_TOM@CETS` lists instruments the Finam Trade API does not list
+  (it answers 404 for the spot pair). Such symbols skip the Finam live sync without marking
+  `/health` degraded, and their MOEX backfill runs with today's cutoff instead of the
+  Finam-owned seven-day window, so the series stays fresh. If Finam later exposes the pair,
+  remove the entry from this list or add a live symbol mapping instead.
 
 Supported timeframes:
 `TIME_FRAME_M1`, `M5`, `M15`, `M30`, `H1`, `H2`, `H4`, `H8`, `D`, `W`, `MN`, `QR` (with the `TIME_FRAME_` prefix).
