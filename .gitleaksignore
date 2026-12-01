@@ -1,0 +1,2 @@
+# Ложное срабатывание gitleaks: JDBC-адрес базы в compose-файле, не секрет
+8f0fef8a009aa007ff4239e1defb9c735ea82c6c:deploy/finam-mcp/docker-compose.yml:generic-api-key:78
