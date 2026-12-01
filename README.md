@@ -39,11 +39,11 @@ BACKFILL_FROM_OVERRIDES=CNYRUB_TOM@CETS=2023-12-01
   override the global `BACKFILL_FROM` for those instruments only. In the example above the
   spot pair backfills three years of history while Si/GAZP checkpoints stay untouched.
   Changing an entry resets only that instrument's checkpoint.
-- `MOEX_ONLY_SYMBOLS=CNYRUB_TOM@CETS` lists instruments the Finam Trade API does not list
-  (it answers 404 for the spot pair). Such symbols skip the Finam live sync without marking
-  `/health` degraded, and their MOEX backfill runs with today's cutoff instead of the
-  Finam-owned seven-day window, so the series stays fresh. If Finam later exposes the pair,
-  remove the entry from this list or add a live symbol mapping instead.
+- `MOEX_ONLY_SYMBOLS` defaults to `CNYRUB_TOM@CETS`. Finam Trade API returned 404
+  for that symbol. Configured MOEX-only minute instruments use a separate ISS poller
+  (`MOEX_POLL_SECONDS=120` by default), including during historical imports. The
+  historical checkpoint covers only completed Moscow dates. ISS errors are visible
+  in `/health`. Check the candle timestamp independently because ISS can lag.
 
 Supported timeframes:
 `TIME_FRAME_M1`, `M5`, `M15`, `M30`, `H1`, `H2`, `H4`, `H8`, `D`, `W`, `MN`, `QR` (with the `TIME_FRAME_` prefix).
@@ -116,6 +116,36 @@ It is descriptive analytics, not an executable signal and not investment advice.
   from the same candle-factor bucket, with Wilson 95% intervals.
 - The dashboard renders the same assessment under "Решение по входу".
 - Read-only: the engine performs no writes and introduces no new tables.
+
+## Multi-instrument MCP analytics
+
+The authenticated MCP server discovers symbols configured at `TIME_FRAME_M1` on
+the collector. Deploy the collector before the MCP image. The existing Si methods
+keep their names, inputs and response fields.
+
+| MCP method | Result |
+| --- | --- |
+| `get_quote` | Latest observed minute close, source, age, session volume and VWAP, and 15m/1h/4h/trading-day changes |
+| `get_candles` | Up to 500 chronological OHLCV rows with observed minute counts and coverage. Set `coverage_date` to compare a closed Moscow date with ISS |
+| `get_rsi` | Wilder RSI for a configurable period |
+| `get_analysis` | RSI14, EMA20/50/200, ATR14, VWAP, volumes, and the 20-candle low/high |
+| `get_market_overview` | Quotes and quality for configured instruments or a selected list |
+| `get_correlation` | Pearson correlation of synchronized simple returns. Defaults to `SI@CONT` and `CNYRUB_TOM@CETS` |
+| `get_rebound_research` | Fraction of historical declines followed by a rebound, grouped by relative volume |
+
+- Aggregations use observed minute candles, grouped in Moscow time. A closed
+  bucket can contain fewer minutes than its duration. Coverage reports timestamp
+  gaps, some of which may be exchange breaks or periods without trades. An ISS
+  comparison checks for missing published minutes on a specific date.
+- Intraday changes require the exact earlier minute. The trading-day change
+  uses the previous observed Moscow session close. Session VWAP is computed
+  from minute typical prices and published volumes. Incomplete volume coverage
+  yields null aggregate volume and VWAP.
+- Correlation requires adjacent fully populated buckets in both markets, skips
+  date boundaries and known contract changes, and reports the matched sample size.
+  Research uses a configurable pre-event ATR decline and RSI threshold, then
+  compares event volume with the previous 20 candles. It skips forward gaps and
+  overlapping events. An empty volume cohort has null probability.
 
 ## Local run
 

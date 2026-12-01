@@ -5,6 +5,12 @@
 
 ## Активные задачи
 
+### Мультиинструментальная аналитика
+
+- Ветка `ai/multi-instrument-analytics`. Проверка источников CNY/RUB, регулярный сбор спота,
+  универсальные read-only MCP-инструменты, контроль покрытия и исследование отскоков.
+- Состояние и критерии проверки: `ai-dev handoff finam multi-instrument-analytics`.
+
 ### Валютная пара CNY/RUB и трёхлетняя история
 
 - Ветка `ai/cnyrub-history`. Спот `CNYRUB_TOM@CETS` (новая ветка CETS в `MoexClient`),

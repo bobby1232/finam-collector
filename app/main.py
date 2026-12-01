@@ -16,6 +16,8 @@ from .config import (
     FINAM_SECRET,
     INSTRUMENTS,
     MARKET_DATA_SYMBOLS,
+    MOEX_ONLY_SYMBOLS,
+    MOEX_POLL_SECONDS,
     OPEN_INTEREST_POLL_SECONDS,
     ORDERBOOK_POLL_SECONDS,
     ORDERBOOK_RETENTION_DAYS,
@@ -23,7 +25,6 @@ from .config import (
     POLL_SECONDS,
     SI_CURRENT_CONTRACT,
     SI_ROLLOVER_AT,
-    MOEX_ONLY_SYMBOLS,
     backfill_start_for,
 )
 from .db import Database, INTERVALS
@@ -101,18 +102,10 @@ def key(symbol: str, timeframe: str) -> str:
 async def sync_one(
     db: Database, finam: FinamClient, symbol: str, timeframe: str, history_days: int
 ):
-    now = datetime.now(timezone.utc)
-    if symbol in MOEX_ONLY_SYMBOLS:
-        # Finam does not list this instrument; MOEX backfill owns the whole series.
-        state["instruments"][key(symbol, timeframe)] = {
-            "symbol": symbol,
-            "timeframe": timeframe,
-            "last_sync": now.isoformat(),
-            "sync": "skipped-moex-only",
-            "last_error": None,
-        }
-        return
+    if symbol in MOEX_ONLY_SYMBOLS and timeframe == "TIME_FRAME_M1":
+        return  # The independent MOEX poller owns this series and its status.
 
+    now = datetime.now(timezone.utc)
     latest = await asyncio.to_thread(db.latest_timestamp, symbol, timeframe)
 
     max_start = now - timedelta(days=history_days) + timedelta(minutes=5)
@@ -226,6 +219,56 @@ async def collector_loop(db: Database, finam: FinamClient):
             await asyncio.sleep(remaining)
 
 
+async def sync_moex_one(db: Database, moex: MoexClient, symbol: str, now: datetime):
+    timeframe = "TIME_FRAME_M1"
+    instrument_key = key(symbol, timeframe)
+    today = now.astimezone(MOSCOW).date()
+    latest = await asyncio.to_thread(db.latest_timestamp, symbol, timeframe)
+    # Revisit yesterday after a restart or shortly after midnight to capture its final bars.
+    first_day = (
+        today
+        if latest and latest.astimezone(MOSCOW).date() == today
+        else today - timedelta(days=1)
+    )
+    # Continuous MOEX series select an underlying contract separately per day.
+    bars = await moex.minute_bars(symbol, today)
+    if first_day < today:
+        bars = await moex.minute_bars(symbol, first_day) + bars
+    written = await asyncio.to_thread(db.upsert_bars, symbol, timeframe, bars, "moex")
+    state["instruments"][instrument_key] = {
+        "symbol": symbol,
+        "timeframe": timeframe,
+        "last_sync": now.isoformat(),
+        "sync": "moex",
+        "received": len(bars),
+        "written": written,
+        "last_error": "No MOEX minute candles are available yet" if not bars and latest is None else None,
+    }
+
+
+async def moex_live_loop(db: Database, symbols: tuple[str, ...]):
+    moex = MoexClient()
+    try:
+        while True:
+            for symbol in symbols:
+                try:
+                    await sync_moex_one(db, moex, symbol, datetime.now(timezone.utc))
+                except Exception as exc:
+                    instrument_key = key(symbol, "TIME_FRAME_M1")
+                    previous = state["instruments"].get(instrument_key, {})
+                    state["instruments"][instrument_key] = {
+                        **previous,
+                        "symbol": symbol,
+                        "timeframe": "TIME_FRAME_M1",
+                        "sync": "moex",
+                        "last_error": repr(exc),
+                    }
+                    log.exception("MOEX sync failed symbol=%s", symbol)
+            await asyncio.sleep(MOEX_POLL_SECONDS)
+    finally:
+        await moex.close()
+
+
 async def backfill_instrument(
     db: Database,
     moex: MoexClient,
@@ -306,11 +349,11 @@ async def backfill_loop(db: Database):
     try:
         start_date = datetime.fromisoformat(BACKFILL_FROM).date()
         while True:
-            # FINAM owns the most recent 7 days; MOEX is used only for the deep-history gap.
-            # MOEX-only instruments have no Finam feed, so their cutoff is today and the
-            # hourly passes keep them fresh through the UPSERT path.
-            cutoff = (datetime.now(MOSCOW) - timedelta(days=7)).date()
-            cutoff_today = datetime.now(MOSCOW).date()
+            # Only closed dates enter the MOEX-only checkpoint. Current quotes use
+            # the independent poller, even during a long historical import.
+            today = datetime.now(MOSCOW).date()
+            cutoff = today - timedelta(days=7)
+            cutoff_moex = today - timedelta(days=1)
             state["backfill"].update(status="running", days_done=0, rows_written=0, last_error=None)
             state["backfill"]["instruments"] = {}
             semaphore = asyncio.Semaphore(BACKFILL_CONCURRENCY)
@@ -326,7 +369,7 @@ async def backfill_loop(db: Database):
                         moex,
                         instrument,
                         backfill_start_for(instrument.symbol, start_date),
-                        cutoff_today if instrument.symbol in MOEX_ONLY_SYMBOLS else cutoff,
+                        cutoff_moex if instrument.symbol in MOEX_ONLY_SYMBOLS else cutoff,
                         semaphore,
                     )
                     for instrument in instruments
@@ -389,6 +432,13 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(log_si_snapshot_once()),
         asyncio.create_task(log_rosn_snapshot_once()),
     ]
+    moex_symbols = tuple(
+        x.symbol
+        for x in INSTRUMENTS
+        if x.symbol in MOEX_ONLY_SYMBOLS and x.timeframe == "TIME_FRAME_M1"
+    )
+    if moex_symbols:
+        tasks.append(asyncio.create_task(moex_live_loop(db, moex_symbols)))
     if ORDERBOOK_SYMBOLS:
         tasks.append(
             asyncio.create_task(collect_orderbooks(db, finam, state["orderbook"]["instruments"]))
@@ -521,6 +571,35 @@ async def api_candles(
         "interval": interval,
         "bars": rows,
         "rollovers": rollovers,
+    }
+
+
+@app.get("/api/analytics/candles")
+async def analytics_candles(
+    symbol: str = Query(...),
+    interval: str = Query("15m"),
+    days: int = Query(14, ge=1, le=1096),
+    limit: int = Query(500, ge=1, le=10000),
+):
+    if not any(x.symbol == symbol and x.timeframe == "TIME_FRAME_M1" for x in INSTRUMENTS):
+        raise HTTPException(status_code=404, detail="Minute instrument is not configured")
+    max_days = {"1m": 14, "5m": 90, "15m": 90, "1h": 366, "4h": 366, "1d": 1096}
+    if interval not in max_days or days > max_days[interval]:
+        raise HTTPException(status_code=400, detail="Unsupported interval or date window")
+
+    end = datetime.now(timezone.utc)
+    local_start = (end.astimezone(MOSCOW) - timedelta(days=days)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    db = Database(DATABASE_URL)
+    rows = await asyncio.to_thread(db.analytics_bars, symbol, interval, local_start, end, limit + 1)
+    return {
+        "symbol": symbol,
+        "interval": interval,
+        "window_start": local_start.isoformat(),
+        "window_end": end.isoformat(),
+        "truncated": len(rows) > limit,
+        "bars": rows[-limit:],
     }
 
 

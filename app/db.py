@@ -336,7 +336,7 @@ class Database:
                     MAX(high) AS high,
                     MIN(low) AS low,
                     (array_agg(close ORDER BY ts DESC))[1] AS close,
-                    SUM(COALESCE(volume, 0)) AS volume,
+                    CASE WHEN count(volume) = count(*) THEN sum(volume) END AS volume,
                     CASE
                         WHEN bool_and(source='finam') THEN 'finam'
                         WHEN bool_and(source='moex') THEN 'moex'
@@ -385,6 +385,42 @@ class Database:
                     }
                     for r in cur.fetchall()
                 ]
+
+    def analytics_bars(
+        self, ticker: str, interval: str, start: datetime, end: datetime, limit: int
+    ) -> list[dict[str, Any]]:
+        # Origin is midnight Moscow time. No stride sampling or artificial minutes.
+        bucket = INTERVALS[interval] or "1 minute"
+        query = """
+            WITH buckets AS (
+                SELECT date_bin(%s::interval, ts, TIMESTAMPTZ '2000-01-01 00:00+03')
+                           AS timestamp,
+                       (array_agg(open ORDER BY ts))[1] AS open,
+                       max(high) AS high, min(low) AS low,
+                       (array_agg(close ORDER BY ts DESC))[1] AS close,
+                       CASE WHEN count(volume) = count(*) THEN sum(volume) END AS volume,
+                       CASE WHEN count(volume) = count(*) THEN
+                           sum((high + low + close) * volume) / (3 * nullif(sum(volume), 0))
+                       END AS vwap,
+                       count(*) AS minute_count, count(volume) AS minutes_with_volume,
+                       min(ts) AS first_minute, max(ts) AS last_minute,
+                       max(updated_at) AS updated_at,
+                       CASE WHEN min(source) = max(source) THEN min(source)
+                            ELSE 'mixed' END AS source,
+                       CASE WHEN count(contract) = count(*) AND min(contract) = max(contract)
+                            THEN min(contract) END AS contract,
+                       count(DISTINCT contract) AS contract_count
+                FROM candles
+                WHERE ticker = %s AND timeframe = 'TIME_FRAME_M1' AND ts >= %s AND ts < %s
+                GROUP BY 1
+                ORDER BY 1 DESC
+                LIMIT %s
+            )
+            SELECT * FROM buckets ORDER BY timestamp
+        """
+        with psycopg.connect(self.url) as conn, conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(query, (bucket, ticker, start, end, limit))
+            return list(cur.fetchall())
 
     def save_trades(self, ticker: str, trades: list[dict[str, Any]]) -> None:
         if not trades:
