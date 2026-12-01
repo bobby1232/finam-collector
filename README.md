@@ -33,7 +33,7 @@ Use the actual exchange contract for futures and update the list at rollover.
 ```env
 ORDERBOOK_SYMBOLS=SiZ6@RTSX
 ORDERBOOK_POLL_SECONDS=10
-ORDERBOOK_RETENTION_DAYS=7
+ORDERBOOK_RETENTION_DAYS=30
 ```
 
 Each cycle requests a current snapshot for every listed symbol via the Finam REST API.
@@ -81,3 +81,53 @@ LIMIT 1;
 pip install -r requirements.txt
 uvicorn app.main:app --host 0.0.0.0 --port 8080
 ```
+
+## Si market history
+
+- `MARKET_DATA_SYMBOLS` selects individual contracts for the Finam market-trades WebSocket
+  and open-interest quote snapshots. When unset, it uses configured Si futures, plus
+  the live Si contract if `SI@CONT` is enabled. Set it to an empty string to disable both workers.
+- `OPEN_INTEREST_POLL_SECONDS=30` is the minimum delay between quote polling cycles.
+  Quote snapshots share the existing REST rate limiter. The trades worker reconnects and
+  replays the broker's latest batch, deduplicating by contract and trade ID. Long outages
+  can leave gaps. `/health` exposes the separate stream and quote status.
+- `ORDERBOOK_RETENTION_DAYS` defaults to 30. An existing explicit value still takes
+  precedence. Increasing the retention only preserves snapshots that still exist and
+  increases disk usage. The polling interval defaults to ten seconds as before.
+- Set `SI_CURRENT_CONTRACT` and `SI_ROLLOVER_AT` (an ISO timestamp with a UTC offset) when
+  switching the live contract behind `SI@CONT`. Include both actual contracts in
+  `MARKET_DATA_SYMBOLS` and `ORDERBOOK_SYMBOLS` while collecting overlap. MOEX backfill
+  records the contract selected by daily volume. It resumes automatically after a
+  transient failure and runs hourly after success. On existing databases, a separate
+  checkpoint refreshes historical Si contract labels from `BACKFILL_FROM`. Previously
+  stored Finam prices take precedence, and unlabeled historical Finam rows remain unknown.
+  Roll markers use transitions between consecutive labeled candles. Prices are unadjusted.
+
+The internal dashboard displays Si open interest from MOEX daily totals and the
+presence of candles on dates with reported Si trading. These endpoints are available
+on the collector's existing internal API.
+
+| Endpoint | Data |
+| --- | --- |
+| `GET /api/market/contracts` | Configured or recorded contracts |
+| `GET /api/market/open-interest/daily?symbol=SiZ6@RTSX&start=2026-11-01&end=2026-11-30` | MOEX end-of-day open interest and trade counts, by contract |
+| `GET /api/market/coverage/si?start=2026-11-01&end=2026-11-30` | Days with reported Si trades, stored candle counts, and fully missing days |
+| `GET /api/market/coverage/si/minutes?day=2026-11-26` | Missing minute timestamps against the published MOEX reference candles |
+| `GET /api/market/history/{kind}` | Collected trades, quote OI, or book snapshots by contract |
+| `GET /api/candles` | Existing candles and their `rollovers` metadata for `SI@CONT` |
+
+For collector history, use `kind=trades`, `open-interest`, or `orderbook`, with
+`symbol`, inclusive `start`, and exclusive `end` (timestamps with offsets, span up
+to 31 days). Fetch further pages by passing the fields from the response's `next`
+object. MOEX daily and coverage windows operate on Moscow dates. They query the
+exchange's published history on demand. A day with some stored candles can still
+have intraday gaps. The raw live trade and quote histories start when collection
+begins. A missing open-interest field in the trade stream is stored as null.
+
+MOEX uses the Russian National Certification Authority. The collector adds the
+official public root to the SSL context for MOEX only and retains hostname and
+certificate verification. The bundled certificate was obtained from
+[the government portal](https://gu-st.ru/content/Other/doc/russian_trusted_root_ca.cer)
+following [MOEX's instructions](https://www.moex.com/n106155?nt=112).
+Its SHA-256 fingerprint is
+`D26D2D0231B7C39F92CC738512BA54103519E4405D68B5BD703E9788CA8ECF31`.

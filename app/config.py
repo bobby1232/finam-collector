@@ -1,5 +1,6 @@
 import os
 from dataclasses import dataclass
+from datetime import datetime
 
 FINAM_SECRET = os.getenv("FINAM_SECRET", "").strip()
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
@@ -105,16 +106,36 @@ FINAM_MAX_REQUESTS_PER_SECOND = max(
 )
 
 
-def parse_orderbook_symbols(raw: str) -> tuple[str, ...]:
+def parse_market_symbols(raw: str, setting: str) -> tuple[str, ...]:
     entries = (item.strip() for item in raw.split(","))
     symbols = tuple(dict.fromkeys(filter(None, entries)))
     for symbol in symbols:
         ticker, separator, mic = symbol.partition("@")
-        if not separator or not ticker or not mic or "@" in mic or any(map(str.isspace, symbol)):
-            raise RuntimeError(f"Invalid ORDERBOOK_SYMBOLS item: {symbol!r}; expected ticker@mic")
+        if not separator or not ticker or not mic or mic == "CONT" or "@" in mic or any(map(str.isspace, symbol)):
+            raise RuntimeError(f"Invalid {setting} item: {symbol!r}; expected ticker@mic")
     return symbols
 
 
-ORDERBOOK_SYMBOLS = parse_orderbook_symbols(os.getenv("ORDERBOOK_SYMBOLS", ""))
+ORDERBOOK_SYMBOLS = parse_market_symbols(os.getenv("ORDERBOOK_SYMBOLS", ""), "ORDERBOOK_SYMBOLS")
 ORDERBOOK_POLL_SECONDS = max(1, int(os.getenv("ORDERBOOK_POLL_SECONDS", "10")))
-ORDERBOOK_RETENTION_DAYS = max(1, int(os.getenv("ORDERBOOK_RETENTION_DAYS", "7")))
+ORDERBOOK_RETENTION_DAYS = max(1, int(os.getenv("ORDERBOOK_RETENTION_DAYS", "30")))
+
+(SI_CURRENT_CONTRACT,) = parse_market_symbols(
+    os.getenv("SI_CURRENT_CONTRACT", "SiZ6@RTSX"), "SI_CURRENT_CONTRACT"
+)
+_si_rollover = os.getenv("SI_ROLLOVER_AT", "").strip()
+SI_ROLLOVER_AT = datetime.fromisoformat(_si_rollover) if _si_rollover else None
+if SI_ROLLOVER_AT is not None and SI_ROLLOVER_AT.tzinfo is None:
+    raise RuntimeError("SI_ROLLOVER_AT must include a UTC offset")
+_si_contracts = tuple(
+    dict.fromkeys(
+        x.symbol for x in INSTRUMENTS
+        if x.symbol.startswith("Si") and x.symbol.endswith("@RTSX")
+    )
+)
+if any(x.symbol == "SI@CONT" for x in INSTRUMENTS):
+    _si_contracts = tuple(dict.fromkeys((*_si_contracts, SI_CURRENT_CONTRACT)))
+MARKET_DATA_SYMBOLS = parse_market_symbols(
+    os.getenv("MARKET_DATA_SYMBOLS", ",".join(_si_contracts)), "MARKET_DATA_SYMBOLS"
+)
+OPEN_INTEREST_POLL_SECONDS = max(10, int(os.getenv("OPEN_INTEREST_POLL_SECONDS", "30")))

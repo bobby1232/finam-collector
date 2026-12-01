@@ -16,11 +16,15 @@ button{cursor:pointer;transition:.15s ease}button:hover{border-color:#44566d}but
 .card,.panel,.ta-card{background:var(--panel);border:1px solid var(--line);border-radius:12px}.card,.ta-card{padding:14px}.panel{padding:14px;margin-top:12px}
 .label{font-size:12px;color:var(--muted)}.value{font-size:20px;margin-top:6px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ta-value{font-size:15px;margin-top:5px;line-height:1.3}.ta-note{font-size:11px;color:var(--muted);margin-top:4px}
-canvas{width:100%;display:block}.price{height:500px}.volume{height:170px}.study{height:230px}
+canvas{width:100%;display:block;cursor:grab;touch-action:pan-y}.dragging{cursor:grabbing}.price{height:500px}.volume{height:170px}.study{height:230px}
 .row{display:flex;justify-content:space-between;gap:10px;align-items:center;margin-bottom:8px;flex-wrap:wrap}.status{font-size:12px;color:var(--muted)}.ok{color:var(--good)}
 .ta-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}.ta-title{display:flex;flex-direction:column;gap:3px}
 .ta-controls button{padding:7px 10px;font-size:12px}.ta-control-item{display:inline-flex;align-items:center;gap:3px}.info-btn{width:27px;height:27px;padding:0!important;border-radius:50%;font-size:13px!important;color:var(--muted);display:inline-flex;align-items:center;justify-content:center}.info-btn:hover{color:var(--text);border-color:var(--accent)}.divider{width:1px;height:24px;background:var(--line);margin:0 2px}
 .legend{display:flex;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:11px;margin-top:7px}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px}
+.market-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:12px 0}
+.market-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:13px}
+.market-table th,.market-table td{padding:7px 8px;text-align:left;border-bottom:1px solid var(--line)}
+.market-scroll{max-height:300px;overflow:auto}.market-panel summary{cursor:pointer}
 .hidden{display:none}.modal-backdrop{position:fixed;inset:0;background:rgba(3,7,12,.72);display:none;align-items:center;justify-content:center;padding:20px;z-index:1000;backdrop-filter:blur(4px)}.modal-backdrop.open{display:flex}.info-modal{width:min(560px,100%);background:#121821;border:1px solid #314055;border-radius:16px;box-shadow:0 24px 80px rgba(0,0,0,.45);overflow:hidden}.modal-head{display:flex;justify-content:space-between;gap:16px;align-items:center;padding:18px 20px;border-bottom:1px solid var(--line)}.modal-head h2{font-size:19px;margin:0}.modal-close{width:32px;height:32px;padding:0;border-radius:50%;font-size:18px}.modal-body{padding:20px}.modal-lead{font-size:16px;line-height:1.5;margin:0 0 16px}.explain-grid{display:grid;gap:12px}.explain-item{padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:#0f151d}.explain-item strong{display:block;font-size:12px;color:var(--accent);margin-bottom:5px;text-transform:uppercase;letter-spacing:.04em}.explain-item span{font-size:14px;line-height:1.45;color:#d7dee7}.modal-foot{padding:0 20px 20px;color:var(--muted);font-size:12px;line-height:1.45}
 @media(max-width:900px){.cards{grid-template-columns:repeat(2,1fr)}.ta-cards{grid-template-columns:repeat(2,1fr)}.price{height:380px}}
 @media(max-width:560px){.ta-cards{grid-template-columns:1fr}.wrap{padding:14px}}
@@ -74,7 +78,12 @@ canvas{width:100%;display:block}.price{height:500px}.volume{height:170px}.study{
 </div>
 
 <div class="panel">
-  <div class="row"><strong>OHLC</strong><span class="status" id="priceStatus"></span></div>
+  <div class="row"><strong>OHLC</strong><span class="status" id="priceStatus"></span>
+    <div class="controls" role="group" aria-label="Управление графиком">
+      <button id="zoomOut" aria-label="Уменьшить масштаб" title="Уменьшить масштаб" disabled>−</button>
+      <button id="zoomIn" aria-label="Увеличить масштаб" title="Увеличить масштаб" disabled>+</button>
+      <button id="resetShift" disabled>Сбросить сдвиг</button>
+    </div></div>
   <canvas id="price" class="price"></canvas>
   <div class="legend" id="overlayLegend"></div>
 </div>
@@ -85,6 +94,31 @@ canvas{width:100%;display:block}.price{height:500px}.volume{height:170px}.study{
 </div>
 
 <div class="panel"><div class="row"><strong>Объём</strong><span class="status" id="backfill"></span></div><canvas id="volume" class="volume"></canvas></div>
+<details class="panel market-panel" id="siMarket">
+  <summary><strong>Данные по фьючерсам Si</strong></summary>
+  <div class="controls" style="margin-top:12px">
+    <select id="marketContract" aria-label="Контракт Si"></select>
+    <select id="marketDays" aria-label="Период данных">
+      <option value="7">7 дней</option><option value="30" selected>30 дней</option><option value="90">90 дней</option>
+    </select>
+    <button id="refreshMarket">Обновить</button>
+    <span id="marketStatus" class="status" role="status"></span>
+  </div>
+  <div class="market-summary">
+    <div><div class="label">Открытый интерес за последнюю сессию</div><div id="marketOi" class="value">—</div></div>
+    <div><div class="label">Изменение к предыдущей сессии</div><div id="marketOiChange" class="value">—</div></div>
+    <div><div class="label">Покрытие свечами SI@CONT</div><div id="marketCoverage" class="value">—</div></div>
+  </div>
+  <p id="marketGaps" class="status"></p>
+  <div class="market-scroll">
+    <table class="market-table">
+      <caption>Дневные итоги MOEX по выбранному контракту</caption>
+      <thead><tr><th>Торговая дата</th><th>Открытый интерес</th><th>Число сделок</th></tr></thead>
+      <tbody id="marketDaily"></tbody>
+    </table>
+  </div>
+  <p class="status"><a href="/docs#/market%20data">API истории сделок, открытого интереса и стакана</a></p>
+</details>
 </div>
 
 <div class="modal-backdrop" id="indicatorModal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
@@ -107,7 +141,12 @@ canvas{width:100%;display:block}.price{height:500px}.volume{height:170px}.study{
 
 <script>
 const $=id=>document.getElementById(id);
-let rangeDays=0,currentBars=[],historyStart=null,currentStudy='rsi';
+let rangeDays=0,currentBars=[],currentRollovers=[],historyStart=null,currentStudy='rsi';
+const PLOT_MARGIN=48;
+const MAX_CHART_SHIFT=0.5;
+const ZOOM_STEP=1.5;
+let chartShift=0, chartZoom=1, chartDrag=null, chartFrame=null;
+let indicatorBars=null, cachedIndicators=null;
 const activeOverlays=new Set(['ema']);
 
 const INDICATOR_HELP={
@@ -171,7 +210,23 @@ const COLORS={
 function resize(c){const r=c.getBoundingClientRect(),d=devicePixelRatio||1;c.width=Math.floor(r.width*d);c.height=Math.floor(r.height*d);return{ctx:c.getContext('2d'),w:c.width,h:c.height,d}}
 function fmt(n,d=2){return Number.isFinite(+n)?Number(n).toLocaleString('ru-RU',{maximumFractionDigits:d}):'—'}
 function lastValid(a){for(let i=a.length-1;i>=0;i--)if(a[i]!=null&&Number.isFinite(a[i]))return a[i];return null}
-function xPos(i,n,w,p){return p+(n<2?0:i/(n-1)*(w-2*p))}
+function plotWidth(width){return Math.max(1,width-2*PLOT_MARGIN)}
+function chartX(w,d,n){
+  const width=plotWidth(w/d)*d;
+  const step=width*chartZoom/Math.max(1,n-1);
+  const right=PLOT_MARGIN*d+(1-chartShift)*width;
+  const x=i=>right-(n-1-i)*step;
+  const first=Math.max(0,Math.ceil((PLOT_MARGIN*d-x(0))/step-1e-8));
+  const last=Math.min(n-1,Math.floor((PLOT_MARGIN*d+width-x(0))/step+1e-8));
+  return {x,step,first,last};
+}
+function clipPlot(ctx,w,h,d){
+  const left=(PLOT_MARGIN-4)*d;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(left,0,Math.max(0,w-2*left),h);
+  ctx.clip();
+}
 function yPos(v,mn,mx,h,p){return h-p-(v-mn)/(mx-mn||1)*(h-2*p)}
 function closes(){return currentBars.map(x=>+x.close)}
 function highs(){return currentBars.map(x=>+x.high)}
@@ -243,21 +298,33 @@ function vwap(b){
   return out;
 }
 function indicatorSet(){
+  if(indicatorBars===currentBars)return cachedIndicators;
   const c=closes(),e20=ema(c,20),e50=ema(c,50),e200=ema(c,200),rs=rsi(c),mc=macd(c),bb=bollinger(c),at=atr(currentBars),ax=adx(currentBars),vw=vwap(currentBars);
-  return{c,e20,e50,e200,rs,mc,bb,at,ax,vw};
+  indicatorBars=currentBars;
+  cachedIndicators={c,e20,e50,e200,rs,mc,bb,at,ax,vw};
+  return cachedIndicators;
 }
 function timeLabel(ts){
   const dt=new Date(ts),time=dt.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}),date=dt.toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit'});
   if(rangeDays===1)return time;if(rangeDays>1&&rangeDays<=7)return date+' '+time;return date;
 }
-function drawTimeAxis(ctx,b,w,h,d,p){
-  if(!b.length)return;const ticks=Math.min(7,b.length),labelY=h-8*d;ctx.font=(11*d)+'px system-ui';ctx.fillStyle='#8e9bab';ctx.strokeStyle='#253140';ctx.lineWidth=d;
-  for(let t=0;t<ticks;t++){const i=ticks===1?0:Math.round(t*(b.length-1)/(ticks-1)),x=xPos(i,b.length,w,p);ctx.beginPath();ctx.moveTo(x,p);ctx.lineTo(x,h-p);ctx.stroke();ctx.textAlign=t===0?'left':(t===ticks-1?'right':'center');ctx.fillText(timeLabel(b[i].timestamp),x,labelY)}
+function drawTimeAxis(ctx,b,h,d,p,x,first,last){
+  const visible=last-first+1;
+  const ticks=Math.min(visible,Math.max(2,Math.floor((x(last)-x(first))/(95*d))+1),7);
+  const labelY=h-8*d;
+  ctx.font=(11*d)+'px system-ui';ctx.fillStyle='#8e9bab';ctx.strokeStyle='#253140';ctx.lineWidth=d;
+  for(let t=0;t<ticks;t++){
+    const i=ticks===1?first:first+Math.round(t*(visible-1)/(ticks-1));
+    const tickX=x(i);
+    ctx.beginPath();ctx.moveTo(tickX,p);ctx.lineTo(tickX,h-p);ctx.stroke();
+    ctx.textAlign=t===0?'left':(t===ticks-1?'right':'center');
+    ctx.fillText(timeLabel(b[i].timestamp),tickX,labelY);
+  }
   ctx.textAlign='left';
 }
-function drawLine(ctx,series,mn,mx,w,h,p,d,color,width=1.5){
+function drawLine(ctx,series,mn,mx,h,p,d,x,color,width=1.5){
   ctx.strokeStyle=color;ctx.lineWidth=width*d;ctx.beginPath();let started=false;
-  series.forEach((v,i)=>{if(v==null||!Number.isFinite(v))return;const x=xPos(i,series.length,w,p),y=yPos(v,mn,mx,h,p);if(!started){ctx.moveTo(x,y);started=true}else ctx.lineTo(x,y)});
+  series.forEach((v,i)=>{if(v==null||!Number.isFinite(v))return;const y=yPos(v,mn,mx,h,p);if(!started){ctx.moveTo(x(i),y);started=true}else ctx.lineTo(x(i),y)});
   ctx.stroke();
 }
 function overlayLegend(){
@@ -267,50 +334,86 @@ function overlayLegend(){
   if(activeOverlays.has('vwap'))parts.push('<span><i class="dot" style="background:'+COLORS.vwap+'"></i>VWAP диапазона</span>');
   $('overlayLegend').innerHTML=parts.join('');
 }
+function drawRollovers(ctx,b,x,d,p,h,first,last){
+  if(!currentRollovers.length)return;
+  const lastTime=Date.parse(b[last].timestamp);
+  let index=first;
+  ctx.font=(11*d)+'px system-ui';ctx.fillStyle='#f7c948';ctx.strokeStyle='#f7c948';ctx.lineWidth=d;
+  let previousLabelEnd=0;
+  for(const rollover of currentRollovers){
+    const time=Date.parse(rollover.timestamp);
+    if(time>lastTime)break;
+    while(index>first&&Date.parse(b[index-1].timestamp)>=time)index--;
+    while(index<last&&Date.parse(b[index].timestamp)<time)index++;
+    if(index===first&&time<Date.parse(b[first].timestamp))continue;
+    const px=x(index);
+    const label=rollover.previous_contract.split('@')[0]+' → '+rollover.contract.split('@')[0];
+    ctx.setLineDash([4*d,4*d]);
+    ctx.beginPath();ctx.moveTo(px,p);ctx.lineTo(px,h-p);ctx.stroke();ctx.setLineDash([]);
+    if(px>=previousLabelEnd){
+      ctx.fillText(label,px+4*d,p+14*d);
+      previousLabelEnd=px+ctx.measureText(label).width+14*d;
+    }
+  }
+}
 function priceChart(){
   const c=$('price'),{ctx,w,h,d}=resize(c),b=currentBars;ctx.clearRect(0,0,w,h);if(!b.length)return;
+  const {x,step,first,last}=chartX(w,d,b.length);
+  const scaleFrom=chartZoom===1?0:first,scaleTo=chartZoom===1?b.length:last+1;
   const ind=indicatorSet(),extra=[];
-  if(activeOverlays.has('ema'))extra.push(...ind.e20.filter(Number.isFinite),...ind.e50.filter(Number.isFinite),...ind.e200.filter(Number.isFinite));
-  if(activeOverlays.has('bb'))extra.push(...ind.bb.upper.filter(Number.isFinite),...ind.bb.lower.filter(Number.isFinite));
-  if(activeOverlays.has('vwap'))extra.push(...ind.vw.filter(Number.isFinite));
-  const rawLow=b.map(x=>+x.low),rawHigh=b.map(x=>+x.high),mn=Math.min(...rawLow,...extra),mx=Math.max(...rawHigh,...extra);
-  const p=48*d,step=(w-2*p)/Math.max(1,b.length-1),bw=Math.max(1*d,Math.min(8*d,step*.7));
+  if(activeOverlays.has('ema'))extra.push(...ind.e20.slice(scaleFrom,scaleTo).filter(Number.isFinite),...ind.e50.slice(scaleFrom,scaleTo).filter(Number.isFinite),...ind.e200.slice(scaleFrom,scaleTo).filter(Number.isFinite));
+  if(activeOverlays.has('bb'))extra.push(...ind.bb.upper.slice(scaleFrom,scaleTo).filter(Number.isFinite),...ind.bb.lower.slice(scaleFrom,scaleTo).filter(Number.isFinite));
+  if(activeOverlays.has('vwap'))extra.push(...ind.vw.slice(scaleFrom,scaleTo).filter(Number.isFinite));
+  const shown=b.slice(scaleFrom,scaleTo),rawLow=shown.map(x=>+x.low),rawHigh=shown.map(x=>+x.high),mn=Math.min(...rawLow,...extra),mx=Math.max(...rawHigh,...extra);
+  const p=PLOT_MARGIN*d,bw=Math.max(1*d,Math.min(8*d,step*.7));
   ctx.strokeStyle='#253140';ctx.lineWidth=d;for(let i=0;i<5;i++){const y=p+i*(h-2*p)/4;ctx.beginPath();ctx.moveTo(p,y);ctx.lineTo(w-p,y);ctx.stroke()}
-  b.forEach((z,i)=>{const x=xPos(i,b.length,w,p),o=+z.open,cl=+z.close,hi=+z.high,lo=+z.low,color=cl>=o?'#3ddc97':'#ff6b6b',yh=yPos(hi,mn,mx,h,p),yl=yPos(lo,mn,mx,h,p),yo=yPos(o,mn,mx,h,p),yc=yPos(cl,mn,mx,h,p);ctx.strokeStyle=color;ctx.lineWidth=d;ctx.beginPath();ctx.moveTo(x,yh);ctx.lineTo(x,yl);ctx.stroke();ctx.fillStyle=color;ctx.fillRect(x-bw/2,Math.min(yo,yc),bw,Math.max(1*d,Math.abs(yc-yo)))});
-  if(activeOverlays.has('bb')){drawLine(ctx,ind.bb.upper,mn,mx,w,h,p,d,COLORS.bb,1);drawLine(ctx,ind.bb.mid,mn,mx,w,h,p,d,'rgba(142,155,171,.65)',1);drawLine(ctx,ind.bb.lower,mn,mx,w,h,p,d,COLORS.bb,1)}
-  if(activeOverlays.has('ema')){drawLine(ctx,ind.e20,mn,mx,w,h,p,d,COLORS.ema20);drawLine(ctx,ind.e50,mn,mx,w,h,p,d,COLORS.ema50);drawLine(ctx,ind.e200,mn,mx,w,h,p,d,COLORS.ema200)}
-  if(activeOverlays.has('vwap'))drawLine(ctx,ind.vw,mn,mx,w,h,p,d,COLORS.vwap,1.4);
-  ctx.fillStyle='#8e9bab';ctx.font=(11*d)+'px system-ui';ctx.fillText(fmt(mx),4*d,p);ctx.fillText(fmt(mn),4*d,h-p);drawTimeAxis(ctx,b,w,h,d,p);overlayLegend();
+  clipPlot(ctx,w,h,d);
+  b.forEach((z,i)=>{const cx=x(i),o=+z.open,cl=+z.close,hi=+z.high,lo=+z.low,color=cl>=o?'#3ddc97':'#ff6b6b',yh=yPos(hi,mn,mx,h,p),yl=yPos(lo,mn,mx,h,p),yo=yPos(o,mn,mx,h,p),yc=yPos(cl,mn,mx,h,p);ctx.strokeStyle=color;ctx.lineWidth=d;ctx.beginPath();ctx.moveTo(cx,yh);ctx.lineTo(cx,yl);ctx.stroke();ctx.fillStyle=color;ctx.fillRect(cx-bw/2,Math.min(yo,yc),bw,Math.max(1*d,Math.abs(yc-yo)))});
+  if(activeOverlays.has('bb')){drawLine(ctx,ind.bb.upper,mn,mx,h,p,d,x,COLORS.bb,1);drawLine(ctx,ind.bb.mid,mn,mx,h,p,d,x,'rgba(142,155,171,.65)',1);drawLine(ctx,ind.bb.lower,mn,mx,h,p,d,x,COLORS.bb,1)}
+  if(activeOverlays.has('ema')){drawLine(ctx,ind.e20,mn,mx,h,p,d,x,COLORS.ema20);drawLine(ctx,ind.e50,mn,mx,h,p,d,x,COLORS.ema50);drawLine(ctx,ind.e200,mn,mx,h,p,d,x,COLORS.ema200)}
+  if(activeOverlays.has('vwap'))drawLine(ctx,ind.vw,mn,mx,h,p,d,x,COLORS.vwap,1.4);
+  drawRollovers(ctx,b,x,d,p,h,first,last);
+  ctx.restore();
+  ctx.fillStyle='#8e9bab';ctx.font=(11*d)+'px system-ui';ctx.fillText(fmt(mx),4*d,p);ctx.fillText(fmt(mn),4*d,h-p);drawTimeAxis(ctx,b,h,d,p,x,first,last);
 }
-function drawStudyGrid(ctx,w,h,d,p,mn,mx,levels=[]){
+function drawStudyGrid(ctx,w,h,d,p,mn,mx,levels){
   ctx.font=(11*d)+'px system-ui';ctx.lineWidth=d;
-  for(const lv of levels){const y=yPos(lv,mn,mx,h,p);ctx.strokeStyle='#344254';ctx.setLineDash([4*d,4*d]);ctx.beginPath();ctx.moveTo(p,y);ctx.lineTo(w-p,y);ctx.stroke();ctx.setLineDash([]);ctx.fillStyle='#8e9bab';ctx.fillText(fmt(lv,0),4*d,y)}
+  for(const lv of levels){const y=yPos(lv,mn,mx,h,p);ctx.strokeStyle='#344254';ctx.setLineDash([4*d,4*d]);ctx.beginPath();ctx.moveTo(PLOT_MARGIN*d,y);ctx.lineTo(w-PLOT_MARGIN*d,y);ctx.stroke();ctx.setLineDash([]);ctx.fillStyle='#8e9bab';ctx.fillText(fmt(lv,0),4*d,y)}
 }
 function studyChart(){
   const c=$('study'),{ctx,w,h,d}=resize(c),b=currentBars;ctx.clearRect(0,0,w,h);if(!b.length)return;
-  const ind=indicatorSet(),p=34*d;
+  const ind=indicatorSet(),p=34*d,{x,step,first,last}=chartX(w,d,b.length);
+  const scaleFrom=chartZoom===1?0:first,scaleTo=chartZoom===1?b.length:last+1;
   if(currentStudy==='rsi'){
     $('studyTitle').textContent='RSI 14';$('studyStatus').textContent='Импульс · зоны 30 / 70';
-    drawStudyGrid(ctx,w,h,d,p,0,100,[30,50,70]);drawLine(ctx,ind.rs,0,100,w,h,p,d,COLORS.study,1.5);
+    drawStudyGrid(ctx,w,h,d,p,0,100,[30,50,70]);clipPlot(ctx,w,h,d);drawLine(ctx,ind.rs,0,100,h,p,d,x,COLORS.study,1.5);
   }else if(currentStudy==='macd'){
     $('studyTitle').textContent='MACD 12 / 26 / 9';$('studyStatus').textContent='Импульс и пересечение сигнальной линии';
-    const vals=[...ind.mc.line,...ind.mc.signal,...ind.mc.hist].filter(Number.isFinite),mn=Math.min(0,...vals),mx=Math.max(0,...vals);drawStudyGrid(ctx,w,h,d,p,mn,mx,[0]);
-    const zero=yPos(0,mn,mx,h,p),step=(w-2*p)/Math.max(1,b.length-1),bw=Math.max(1*d,Math.min(6*d,step*.7));
-    ind.mc.hist.forEach((v,i)=>{if(v==null)return;const x=xPos(i,b.length,w,p),y=yPos(v,mn,mx,h,p);ctx.fillStyle=v>=0?COLORS.histUp:COLORS.histDown;ctx.fillRect(x-bw/2,Math.min(y,zero),bw,Math.max(1*d,Math.abs(zero-y)))});
-    drawLine(ctx,ind.mc.line,mn,mx,w,h,p,d,COLORS.macd,1.4);drawLine(ctx,ind.mc.signal,mn,mx,w,h,p,d,COLORS.signal,1.2);
+    const vals=[...ind.mc.line.slice(scaleFrom,scaleTo),...ind.mc.signal.slice(scaleFrom,scaleTo),...ind.mc.hist.slice(scaleFrom,scaleTo)].filter(Number.isFinite),mn=Math.min(0,...vals),mx=Math.max(0,...vals);
+    drawStudyGrid(ctx,w,h,d,p,mn,mx,[0]);clipPlot(ctx,w,h,d);
+    const zero=yPos(0,mn,mx,h,p),bw=Math.max(1*d,Math.min(6*d,step*.7));
+    ind.mc.hist.forEach((v,i)=>{if(v==null)return;const cx=x(i),y=yPos(v,mn,mx,h,p);ctx.fillStyle=v>=0?COLORS.histUp:COLORS.histDown;ctx.fillRect(cx-bw/2,Math.min(y,zero),bw,Math.max(1*d,Math.abs(zero-y)))});
+    drawLine(ctx,ind.mc.line,mn,mx,h,p,d,x,COLORS.macd,1.4);drawLine(ctx,ind.mc.signal,mn,mx,h,p,d,x,COLORS.signal,1.2);
   }else if(currentStudy==='atr'){
     $('studyTitle').textContent='ATR 14';$('studyStatus').textContent='Абсолютная волатильность';
-    const vals=ind.at.filter(Number.isFinite),mn=Math.min(...vals),mx=Math.max(...vals);drawStudyGrid(ctx,w,h,d,p,mn,mx,[]);drawLine(ctx,ind.at,mn,mx,w,h,p,d,COLORS.study,1.5);
+    const vals=ind.at.slice(scaleFrom,scaleTo).filter(Number.isFinite),mn=Math.min(...vals),mx=Math.max(...vals);
+    clipPlot(ctx,w,h,d);drawLine(ctx,ind.at,mn,mx,h,p,d,x,COLORS.study,1.5);
   }else if(currentStudy==='adx'){
     $('studyTitle').textContent='ADX 14';$('studyStatus').textContent='Сила тренда · ориентир 25';
-    drawStudyGrid(ctx,w,h,d,p,0,100,[20,25,50]);drawLine(ctx,ind.ax,0,100,w,h,p,d,COLORS.study,1.5);
+    drawStudyGrid(ctx,w,h,d,p,0,100,[20,25,50]);clipPlot(ctx,w,h,d);drawLine(ctx,ind.ax,0,100,h,p,d,x,COLORS.study,1.5);
   }
-  drawTimeAxis(ctx,b,w,h,d,p);
+  ctx.restore();
+  drawTimeAxis(ctx,b,h,d,p,x,first,last);
 }
 function volumeChart(){
   const c=$('volume'),{ctx,w,h,d}=resize(c),b=currentBars;ctx.clearRect(0,0,w,h);if(!b.length)return;
-  const p=22*d,v=volumes(),mx=Math.max(...v)||1,step=(w-2*p)/Math.max(1,v.length-1),bw=Math.max(1*d,Math.min(8*d,step*.75));
-  b.forEach((z,i)=>{const val=+z.volume||0,x=xPos(i,b.length,w,p),bh=val/mx*(h-2*p);ctx.fillStyle=(+z.close>=+z.open)?'rgba(61,220,151,.55)':'rgba(255,107,107,.55)';ctx.fillRect(x-bw/2,h-p-bh,bw,bh)});drawTimeAxis(ctx,b,w,h,d,p);
+  const p=22*d,{x,step,first,last}=chartX(w,d,b.length);
+  const scaleFrom=chartZoom===1?0:first,scaleTo=chartZoom===1?b.length:last+1;
+  const mx=Math.max(...volumes().slice(scaleFrom,scaleTo))||1,bw=Math.max(1*d,Math.min(8*d,step*.75));
+  clipPlot(ctx,w,h,d);
+  b.forEach((z,i)=>{const val=+z.volume||0,bh=val/mx*(h-2*p);ctx.fillStyle=(+z.close>=+z.open)?'rgba(61,220,151,.55)':'rgba(255,107,107,.55)';ctx.fillRect(x(i)-bw/2,h-p-bh,bw,bh)});
+  ctx.restore();
+  drawTimeAxis(ctx,b,h,d,p,x,first,last);
 }
 function updateTA(){
   if(!currentBars.length)return;const ind=indicatorSet();
@@ -327,13 +430,63 @@ function syncIndicatorButtons(){
   document.querySelectorAll('[data-overlay]').forEach(b=>b.classList.toggle('active',activeOverlays.has(b.dataset.overlay)));
   document.querySelectorAll('[data-study]').forEach(b=>b.classList.toggle('active',b.dataset.study===currentStudy));
 }
-function renderAll(){priceChart();studyChart();volumeChart();updateTA();syncIndicatorButtons()}
+function renderCharts(){priceChart();studyChart();volumeChart()}
+function renderAll(){renderCharts();overlayLegend();updateTA();syncIndicatorButtons()}
+
+function scheduleChartRender(){
+  if(chartFrame!==null)return;
+  chartFrame=requestAnimationFrame(()=>{
+    chartFrame=null;
+    renderCharts();
+  });
+}
+
+function setChartShift(shift){
+  chartShift=Math.min(MAX_CHART_SHIFT,Math.max(1-chartZoom,shift));
+  $('resetShift').disabled=chartShift===0;
+}
+
+function setChartZoom(zoom){
+  const maxZoom=Math.max(1,(currentBars.length-1)/12);
+  const previousZoom=chartZoom;
+  chartZoom=Math.min(maxZoom,Math.max(1,zoom));
+  const shift=chartShift<0?0.5-(0.5-chartShift)*chartZoom/previousZoom:chartShift;
+  setChartShift(shift);
+  $('zoomOut').disabled=chartZoom<=1;
+  $('zoomIn').disabled=chartZoom>=maxZoom;
+}
+
+function bindChartDrag(canvas){
+  canvas.addEventListener('pointerdown',event=>{
+    if(event.button!==0||chartDrag||!currentBars.length)return;
+    const rect=canvas.getBoundingClientRect();
+    chartDrag={id:event.pointerId,startX:event.clientX,shift:chartShift,width:plotWidth(rect.width)};
+    canvas.setPointerCapture(event.pointerId);
+    canvas.classList.add('dragging');
+  });
+  canvas.addEventListener('pointermove',event=>{
+    if(chartDrag?.id!==event.pointerId)return;
+    setChartShift(chartDrag.shift+(chartDrag.startX-event.clientX)/chartDrag.width);
+    scheduleChartRender();
+  });
+  const endDrag=event=>{
+    if(chartDrag?.id!==event.pointerId)return;
+    chartDrag=null;
+    canvas.classList.remove('dragging');
+  };
+  canvas.addEventListener('pointerup',endDrag);
+  canvas.addEventListener('pointercancel',endDrag);
+  canvas.addEventListener('lostpointercapture',endDrag);
+}
 
 async function load(){
   const symbol=$('instrument').value;if(!symbol)return;const interval=$('interval').value,end=new Date(),start=rangeDays?new Date(end-rangeDays*86400000):(historyStart?new Date(historyStart+'T00:00:00+03:00'):null);
   $('priceStatus').textContent='загрузка…';const u=new URL('/api/candles',location.origin);
   u.searchParams.set('symbol',symbol);u.searchParams.set('timeframe','TIME_FRAME_M1');u.searchParams.set('interval',interval);if(start)u.searchParams.set('start',start.toISOString());u.searchParams.set('end',end.toISOString());u.searchParams.set('max_points','10000');
-  const r=await fetch(u),j=await r.json();currentBars=j.bars||[];const b=currentBars;
+  const r=await fetch(u),j=await r.json();
+  if(symbol!==$('instrument').value || interval!==$('interval').value)return;
+  currentBars=j.bars||[];currentRollovers=j.rollovers||[];const b=currentBars;
+  setChartZoom(chartZoom);
   if(b.length){const f=+b[0].open,l=+b[b.length-1].close,ch=(l/f-1)*100;$('last').textContent=fmt(l);$('change').textContent=(ch>=0?'+':'')+fmt(ch)+'%';$('change').style.color=ch>=0?'#3ddc97':'#ff6b6b';$('high').textContent=fmt(Math.max(...b.map(x=>+x.high)));$('low').textContent=fmt(Math.min(...b.map(x=>+x.low)));$('vol').textContent=fmt(b[b.length-1].volume,0);const firstDt=new Date(b[0].timestamp),lastDt=new Date(b[b.length-1].timestamp),requestedStart=historyStart?new Date(historyStart+'T00:00:00+03:00'):null,stillLoading=rangeDays===0&&requestedStart&&firstDt-requestedStart>3*86400000;$('priceStatus').textContent=symbol+' · '+interval+' · '+b.length.toLocaleString('ru-RU')+' свечей · '+firstDt.toLocaleDateString('ru-RU')+' — '+lastDt.toLocaleDateString('ru-RU')+(stillLoading?' · история догружается':'');}
   renderAll();
 }
@@ -356,9 +509,73 @@ function closeIndicatorInfo(){
   document.body.style.overflow='';
 }
 
+let marketRequest=0;
+function marketDate(date){return date.toLocaleDateString('sv-SE',{timeZone:'Europe/Moscow'})}
+async function marketJSON(path,params){
+  const response=await fetch(path+'?'+new URLSearchParams(params));
+  if(!response.ok)throw new Error('HTTP '+response.status);
+  return response.json();
+}
+function renderMarketDaily(rows){
+  const last=rows.at(-1),previous=rows.at(-2);
+  const delta=last?.open_interest!=null&&previous?.open_interest!=null?last.open_interest-previous.open_interest:null;
+  $('marketOi').textContent=last?.open_interest==null?'—':fmt(last.open_interest,0);
+  $('marketOiChange').textContent=delta==null?'—':(delta>0?'+':'')+fmt(delta,0);
+  $('marketDaily').replaceChildren(...rows.slice().reverse().map(item=>{
+    const row=document.createElement('tr');
+    row.insertCell().textContent=item.date;
+    row.insertCell().textContent=item.open_interest==null?'—':fmt(item.open_interest,0);
+    row.insertCell().textContent=item.trade_count==null?'—':fmt(item.trade_count,0);
+    return row;
+  }));
+}
+async function loadMarket(){
+  const request=++marketRequest;
+  $('marketStatus').textContent='Загрузка…';
+  $('marketCoverage').textContent='—';$('marketGaps').textContent='';
+  renderMarketDaily([]);
+  const select=$('marketContract');
+  if(!select.options.length){
+    try{
+      const data=await marketJSON('/api/market/contracts',{});
+      if(request!==marketRequest)return;
+      const available=new Set(data.contracts.filter(symbol=>/^Si[HMUZ][0-9]@RTSX$/.test(symbol)));
+      for(const option of $('instrument').options)if(/^Si[HMUZ][0-9]@RTSX$/.test(option.value))available.add(option.value);
+      for(const symbol of available)select.add(new Option(symbol,symbol));
+      if(available.has($('instrument').value))select.value=$('instrument').value;
+    }catch{
+      if(request===marketRequest)$('marketStatus').textContent='Не удалось загрузить список контрактов';
+      return;
+    }
+  }
+  const end=marketDate(new Date(Date.now()-86400000));
+  const start=marketDate(new Date(Date.now()-Number($('marketDays').value)*86400000));
+  const [daily,coverage]=await Promise.allSettled([
+    select.value?marketJSON('/api/market/open-interest/daily',{symbol:select.value,start,end}):Promise.resolve({rows:[]}),
+    marketJSON('/api/market/coverage/si',{start,end}),
+  ]);
+  if(request!==marketRequest)return;
+  if(daily.status==='fulfilled')renderMarketDaily(daily.value.rows);
+  if(coverage.status==='fulfilled'){
+    const c=coverage.value;
+    $('marketCoverage').textContent=c.days_with_candles+' / '+c.expected_days+' дней';
+    $('marketGaps').textContent=c.missing_days.length?'Дни без свечей: '+c.missing_days.join(', '):'';
+  }
+  $('marketStatus').textContent=daily.status==='rejected'?'Дневной OI недоступен':
+    coverage.status==='rejected'?'Проверка покрытия недоступна':
+    daily.value.rows.length?'':'Дневных итогов за выбранный период нет';
+}
 async function init(){
   try{const s=await(await fetch('/backfill/status')).json();historyStart=s.from||null;}catch(e){}
   const i=await(await fetch('/api/instruments')).json();i.instruments.forEach(x=>{const o=document.createElement('option');o.value=x.symbol;o.textContent=x.symbol.replace('@MISX','').replace('@RTSX','');$('instrument').appendChild(o)});
+  for(const id of ['price','study','volume'])bindChartDrag($(id));
+  $('siMarket').addEventListener('toggle',()=>{if($('siMarket').open)loadMarket()});
+  $('refreshMarket').onclick=loadMarket;
+  $('marketContract').onchange=loadMarket;
+  $('marketDays').onchange=loadMarket;
+  $('resetShift').onclick=()=>{setChartShift(0);scheduleChartRender()};
+  $('zoomOut').onclick=()=>{setChartZoom(chartZoom/ZOOM_STEP);scheduleChartRender()};
+  $('zoomIn').onclick=()=>{setChartZoom(chartZoom*ZOOM_STEP);scheduleChartRender()};
   $('instrument').onchange=load;$('interval').onchange=load;
   document.querySelectorAll('[data-range]').forEach(b=>b.onclick=()=>{document.querySelectorAll('[data-range]').forEach(x=>x.classList.remove('active'));b.classList.add('active');rangeDays=+b.dataset.range;$('interval').value=autoInterval(rangeDays);load()});
   document.querySelectorAll('[data-overlay]').forEach(b=>b.onclick=()=>{const k=b.dataset.overlay;activeOverlays.has(k)?activeOverlays.delete(k):activeOverlays.add(k);renderAll()});

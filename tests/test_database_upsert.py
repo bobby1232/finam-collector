@@ -13,6 +13,7 @@ class FakeCursor:
 
     def executemany(self, sql, rows):
         self.calls.append((sql, rows))
+        self.rowcount = len(rows)
 
 
 class FakeConnection:
