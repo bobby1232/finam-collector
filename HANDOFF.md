@@ -5,6 +5,14 @@
 
 ## Активные задачи
 
+### Валютная пара CNY/RUB и трёхлетняя история
+
+- Ветка `ai/cnyrub-history`. Спот `CNYRUB_TOM@CETS` (новая ветка CETS в `MoexClient`),
+  фьючерс `CRH7@RTSX` (CNY-3.27; идёт через существующий путь @RTSX), per-instrument
+  окно бэкфилла `BACKFILL_FROM_OVERRIDES` (у пары — 2023-12-01, Si/GAZP не перекачиваются).
+  Объём в минутках CETS у ISS пустой — хранится как NULL. Состояние:
+  `ai-dev handoff finam cnyrub-history`.
+
 ### Машина решения по входу для Si
 
 - Ветка `ai/si-entry-decision`. Движок `app/decision.py` (факторы по закрытым 15m свечам,

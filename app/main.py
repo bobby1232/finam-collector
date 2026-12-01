@@ -23,6 +23,7 @@ from .config import (
     POLL_SECONDS,
     SI_CURRENT_CONTRACT,
     SI_ROLLOVER_AT,
+    backfill_start_for,
 )
 from .db import Database, INTERVALS
 from .finam import FinamClient
@@ -304,7 +305,7 @@ async def backfill_loop(db: Database):
                         db,
                         moex,
                         instrument,
-                        start_date,
+                        backfill_start_for(instrument.symbol, start_date),
                         cutoff,
                         semaphore,
                     )

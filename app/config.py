@@ -1,6 +1,6 @@
 import os
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 
 FINAM_SECRET = os.getenv("FINAM_SECRET", "").strip()
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
@@ -139,3 +139,36 @@ MARKET_DATA_SYMBOLS = parse_market_symbols(
     os.getenv("MARKET_DATA_SYMBOLS", ",".join(_si_contracts)), "MARKET_DATA_SYMBOLS"
 )
 OPEN_INTEREST_POLL_SECONDS = max(10, int(os.getenv("OPEN_INTEREST_POLL_SECONDS", "30")))
+
+
+def parse_backfill_overrides(raw: str) -> dict[str, date]:
+    """
+    BACKFILL_FROM_OVERRIDES format: SYMBOL=YYYY-MM-DD[,SYMBOL=YYYY-MM-DD]
+
+    Per-instrument backfill start dates. Instruments without an entry keep the
+    global BACKFILL_FROM, and changing an override resets only that instrument's
+    checkpoint.
+    """
+    result: dict[str, date] = {}
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        symbol, separator, raw_date = item.partition("=")
+        symbol = symbol.strip()
+        if not separator or not symbol:
+            raise RuntimeError(
+                f"Invalid BACKFILL_FROM_OVERRIDES item: {item!r}; expected SYMBOL=YYYY-MM-DD"
+            )
+        try:
+            result[symbol] = date.fromisoformat(raw_date.strip())
+        except ValueError as exc:
+            raise RuntimeError(f"Invalid BACKFILL_FROM_OVERRIDES date: {item!r}") from exc
+    return result
+
+
+BACKFILL_FROM_OVERRIDES = parse_backfill_overrides(os.getenv("BACKFILL_FROM_OVERRIDES", ""))
+
+
+def backfill_start_for(symbol: str, global_start: date) -> date:
+    return BACKFILL_FROM_OVERRIDES.get(symbol, global_start)

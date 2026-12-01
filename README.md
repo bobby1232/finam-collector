@@ -24,6 +24,22 @@ FINAM_MAX_REQUESTS_PER_SECOND=3
 
 `SiZ6` is the MOEX Si-12.26 USD/RUB futures contract, expiration 2026-12-17.
 
+### CNY/RUB pair
+
+```env
+INSTRUMENTS=...,CNYRUB_TOM@CETS:TIME_FRAME_M1,CRH7@RTSX:TIME_FRAME_M1
+BACKFILL_FROM_OVERRIDES=CNYRUB_TOM@CETS=2023-12-01
+```
+
+- `CNYRUB_TOM@CETS` — the spot CNY/RUB TOM pair on the MOEX currency market (CETS board).
+  MOEX publishes its minute candles without volume, so `volume` is stored as `NULL`.
+- `CRH7@RTSX` — the quarterly CNY/RUB futures (CNY-3.27). Update the ticker at rollover
+  like Si (next: `CRM7`, June 2027). Futures minute candles do carry volume.
+- `BACKFILL_FROM_OVERRIDES` is a comma-separated list of `SYMBOL=YYYY-MM-DD` entries that
+  override the global `BACKFILL_FROM` for those instruments only. In the example above the
+  spot pair backfills three years of history while Si/GAZP checkpoints stay untouched.
+  Changing an entry resets only that instrument's checkpoint.
+
 Supported timeframes:
 `TIME_FRAME_M1`, `M5`, `M15`, `M30`, `H1`, `H2`, `H4`, `H8`, `D`, `W`, `MN`, `QR` (with the `TIME_FRAME_` prefix).
 
