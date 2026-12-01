@@ -15,14 +15,14 @@
 |---|---|
 | `main.py` | FastAPI-приложение: циклы сбора, `/health`, `/stats`, `/bars`, `/si_analysis`, `/api/decision/si` |
 | `finam.py` | `FinamClient` — REST Finam, retry и rate limit |
-| `moex.py` | `MoexClient` — свечи MOEX ISS |
+| `moex.py` | `MoexClient` — свечи MOEX ISS: акции, фьючерсы FORTS, валютный спот CETS |
 | `orderbook.py` | Сбор снимков стакана и очистка по сроку хранения |
 | `db.py` | Схема PostgreSQL, UPSERT свечей, снимки стакана, read-only выборки для движка решения |
 | `analysis.py` | EMA, RSI, ATR, волатильность, снапшоты Si |
 | `decision.py` | Движок решения по входу: факторы, скор 0–100, гейты, вердикт, исторические аналоги |
 | `research_api.py` | Read-only `/api/research` под токен |
 | `dashboard.py`, `static/` | HTML-дашборд с панелью «Решение по входу» |
-| `config.py` | Настройки из окружения |
+| `config.py` | Настройки из окружения, включая `BACKFILL_FROM_OVERRIDES` |
 
 Таблицы: `candles` (ключ `ticker, timeframe, ts`) и `orderbook_snapshots` (ключ `ticker, collected_at`).
 

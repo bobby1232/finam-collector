@@ -83,6 +83,9 @@ def si_candidate_secids(day: date) -> tuple[str, str]:
 
 MOEX_ROOT = Path(__file__).parent / "certs" / "moex-russian-trusted-root-ca.crt"
 FUTURES_CANDLES = "https://iss.moex.com/iss/engines/futures/markets/forts/securities"
+CURRENCY_CANDLES = (
+    "https://iss.moex.com/iss/engines/currency/markets/selt/boards/CETS/securities"
+)
 FUTURES_HISTORY = (
     "https://iss.moex.com/iss/history/engines/futures/markets/forts/boards/RFUD/securities"
 )
@@ -290,6 +293,13 @@ class MoexClient:
         if mic == "RTSX":
             return await self._fetch(
                 f"{FUTURES_CANDLES}/{quote(secid, safe='')}/candles.json",
+                symbol,
+                date_from,
+                date_to,
+            )
+        if mic == "CETS":
+            return await self._fetch(
+                f"{CURRENCY_CANDLES}/{quote(secid, safe='')}/candles.json",
                 symbol,
                 date_from,
                 date_to,
