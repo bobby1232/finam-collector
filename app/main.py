@@ -423,7 +423,10 @@ async def log_rosn_snapshot_once():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db = Database(DATABASE_URL)
-    await asyncio.to_thread(db.init_schema)
+    if Path("/app/.production-image").is_file():
+        await asyncio.to_thread(db.verify_schema)
+    else:
+        await asyncio.to_thread(db.init_schema)
     finam = FinamClient(FINAM_SECRET, max_requests_per_second=FINAM_MAX_REQUESTS_PER_SECOND)
     tasks = [
         asyncio.create_task(collector_loop(db, finam)),
@@ -468,6 +471,10 @@ def dashboard():
     return FileResponse(Path(__file__).parent / "static" / "index.html")
 
 
+IMAGE_REVISION_FILE = Path("/app/.image-revision")
+IMAGE_REVISION = IMAGE_REVISION_FILE.read_text().strip() if IMAGE_REVISION_FILE.is_file() else None
+
+
 @app.get("/health")
 def health():
     errors = any(item.get("last_error") for item in state["instruments"].values())
@@ -484,6 +491,7 @@ def health():
 
     return {
         "status": "degraded" if errors else "ok",
+        "image_revision": IMAGE_REVISION,
         "poll_seconds": POLL_SECONDS,
         "configured_instruments": [
             {"symbol": x.symbol, "timeframe": x.timeframe} for x in INSTRUMENTS

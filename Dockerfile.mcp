@@ -16,6 +16,10 @@ RUN pip install --requirement requirements-mcp.txt
 
 COPY finam_mcp ./finam_mcp
 
+ARG SOURCE_COMMIT=unknown
+LABEL org.opencontainers.image.revision=${SOURCE_COMMIT}
+RUN printf '%s\n' "$SOURCE_COMMIT" > /app/.image-revision
+
 USER 10001:10001
 EXPOSE 8000
 

@@ -115,6 +115,24 @@ class Database:
                 cur.execute(SCHEMA_SQL)
             conn.commit()
 
+    def verify_schema(self) -> None:
+        with psycopg.connect(self.url) as conn, conn.cursor() as cur:
+            cur.execute("SET TRANSACTION READ ONLY")
+            cur.execute(
+                "SELECT ticker, timeframe, ts, open, high, low, close, volume, source,"
+                " contract, updated_at FROM candles LIMIT 0"
+            )
+            cur.execute(
+                "SELECT ticker, backfill_from, completed_through, updated_at"
+                " FROM backfill_status LIMIT 0"
+            )
+            cur.execute("SELECT ticker, collected_at, levels FROM orderbook_snapshots LIMIT 0")
+            cur.execute(
+                "SELECT ticker, trade_id, ts, price, size, side, open_interest"
+                " FROM market_trades LIMIT 0"
+            )
+            cur.execute("SELECT ticker, ts, open_interest FROM open_interest_samples LIMIT 0")
+
     def upsert_bars(
         self,
         ticker: str,
