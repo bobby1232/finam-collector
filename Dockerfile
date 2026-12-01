@@ -1,4 +1,8 @@
-FROM python:3.12-slim
+FROM python:3.12.16-slim-trixie
+
+RUN apt-get update && \
+    apt-get upgrade --yes && \
+    rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY requirements.txt .
