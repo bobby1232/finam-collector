@@ -31,6 +31,7 @@ from .market_api import router as market_router
 from .moex import MOSCOW, MoexClient
 from .orderbook import collect_orderbooks
 from .analysis import build_si_analysis, build_technical_snapshot, build_si_extended_snapshot
+from .decision import build_si_entry_decision
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("finam-collector")
@@ -520,6 +521,21 @@ async def bars(
 async def si_analysis():
     db = Database(DATABASE_URL)
     return await asyncio.to_thread(build_si_analysis, db, "SI@CONT")
+
+
+@app.get("/api/decision/si")
+async def si_entry_decision(
+    symbol: str = Query("SI@CONT"),
+    target_points: int = Query(500, ge=50, le=2000),
+    horizon_days: int = Query(1, ge=1, le=5),
+):
+    configured = {x.symbol for x in INSTRUMENTS}
+    if symbol not in configured:
+        raise HTTPException(status_code=404, detail="Instrument is not configured")
+    db = Database(DATABASE_URL)
+    return await asyncio.to_thread(
+        build_si_entry_decision, db, symbol, target_points, horizon_days
+    )
 
 
 # Protected read-only research endpoints.

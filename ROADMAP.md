@@ -4,6 +4,9 @@
 
 ## В работе
 
+- Машина решения по входу для Si: движок факторов, `/api/decision/si`, панель дашборда и
+  MCP-инструмент `get_si_entry_decision` — состояние в `HANDOFF.md` и
+  `ai-dev handoff finam si-entry-decision`.
 - Изолированный staging для образа Finam MCP и публикация образа по SHA в GHCR — PR #2,
   состояние в `HANDOFF.md`.
 

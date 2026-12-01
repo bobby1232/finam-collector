@@ -74,6 +74,27 @@ LIMIT 1;
 - `GET /health` — includes a separate `orderbook.status` and the last successful snapshot, level count, and last error per order book symbol. The top-level status tracks candles for MCP readiness.
 - `GET /stats` — includes volume completeness counters
 - `GET /bars?symbol=SiZ6@RTSX&timeframe=TIME_FRAME_M1&limit=20`
+- `GET /api/decision/si?symbol=SI@CONT&target_points=500&horizon_days=1` — entry-decision assessment (see below)
+
+## Entry decision
+
+`/api/decision/si` synthesizes a checkable trade-entry assessment from collector data.
+It is descriptive analytics, not an executable signal and not investment advice.
+
+- Works on completed 15m candles with 1h context; the forming candle is excluded.
+- Factors: market regime (EMA20/50/200, ADX14), momentum (RSI14, MACD), levels
+  (20-session range, session VWAP), optional order flow (book imbalance and spread,
+  buy/sell trade ratio, open-interest change). Absent data yields an explicit
+  `missing` factor status, never a zero.
+- Gates: candle freshness (45 minutes), history depth, session-time cautions
+  (MOEX clearing, late session, wide spread).
+- Output: per-factor `{status, direction, weight, explanation}`, a weighted 0-100
+  score (50 = neutral, ±15 bias threshold), a verdict `LONG_BIAS`/`SHORT_BIAS`/
+  `WAIT`/`NO_TRADE` with reasons, risk context (stop distance 1.5×ATR, RR) and
+  historical analogs: forward barrier outcomes (+target before −target) for setups
+  from the same candle-factor bucket, with Wilson 95% intervals.
+- The dashboard renders the same assessment under "Решение по входу".
+- Read-only: the engine performs no writes and introduces no new tables.
 
 ## Local run
 

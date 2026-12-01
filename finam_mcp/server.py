@@ -347,6 +347,37 @@ def create_server(
 
     @server.tool(
         description=(
+            "Synthesize a descriptive Si entry-decision assessment from collector data: "
+            "completed 15m candles with 1h context (regime via EMA/ADX, momentum via "
+            "RSI/MACD, 20-session levels, session VWAP), optional order book, trade-flow "
+            "and open-interest factors, explicit freshness gates, a weighted 0-100 score, "
+            "a verdict (LONG_BIAS/SHORT_BIAS/WAIT/NO_TRADE) and historical analog "
+            "outcomes for the current setup bucket with Wilson 95% intervals. Absent "
+            "data is reported as an explicit 'missing' factor, never as a zero. Deep "
+            "caveats: the decision uses only closed candles, is descriptive analytics "
+            "only, is not an executable signal, not investment advice and not a "
+            "guarantee; historical probabilities do not ensure future results. Never "
+            "present the verdict as a recommendation to place an order."
+        ),
+        annotations=READ_ONLY,
+        structured_output=True,
+    )
+    async def get_si_entry_decision(
+        symbol: Literal["SiZ6@RTSX", "SI@CONT"] = "SI@CONT",
+        target_points: Annotated[int, Field(ge=50, le=2000)] = 500,
+        horizon_days: Annotated[int, Field(ge=1, le=5)] = 1,
+    ) -> dict[str, Any]:
+        await limiter.check()
+        result = await client.decision(symbol, target_points, horizon_days)
+        result["generated_at"] = _now().isoformat()
+        result["warning"] = (
+            "The verdict is descriptive analytics and does not guarantee future results. "
+            "Do not treat it as an executable trade signal."
+        )
+        return result
+
+    @server.tool(
+        description=(
             "Check Finam Collector availability, latest Si ingestion age, and MCP readiness. "
             "No credentials or internal network details are returned."
         ),

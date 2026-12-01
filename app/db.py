@@ -487,6 +487,51 @@ class Database:
                 (ticker, start, end),
             ))
 
+    def latest_orderbook_snapshot(self, ticker: str) -> dict[str, Any] | None:
+        with psycopg.connect(self.url, row_factory=dict_row) as conn:
+            row = conn.execute(
+                """
+                SELECT collected_at, levels
+                FROM orderbook_snapshots
+                WHERE ticker=%s
+                ORDER BY collected_at DESC
+                LIMIT 1
+                """,
+                (ticker,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def recent_trades_summary(self, ticker: str, since: datetime) -> dict[str, Any] | None:
+        with psycopg.connect(self.url, row_factory=dict_row) as conn:
+            row = conn.execute(
+                """
+                SELECT count(*) AS trades,
+                       COALESCE(sum(size) FILTER (WHERE side='buy'), 0) AS buy_size,
+                       COALESCE(sum(size) FILTER (WHERE side='sell'), 0) AS sell_size,
+                       max(ts) AS last_trade_at
+                FROM market_trades
+                WHERE ticker=%s AND ts >= %s
+                """,
+                (ticker, since),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def open_interest_change(self, ticker: str, since: datetime) -> dict[str, Any] | None:
+        with psycopg.connect(self.url, row_factory=dict_row) as conn:
+            row = conn.execute(
+                """
+                SELECT (array_agg(open_interest ORDER BY ts ASC))[1] AS first_value,
+                       (array_agg(open_interest ORDER BY ts DESC))[1] AS last_value,
+                       min(ts) AS first_at,
+                       max(ts) AS last_at,
+                       count(*) AS samples
+                FROM open_interest_samples
+                WHERE ticker=%s AND ts >= %s
+                """,
+                (ticker, since),
+            ).fetchone()
+        return dict(row) if row else None
+
     def rollovers(self, ticker: str, start: datetime, end: datetime) -> list[dict[str, Any]]:
         # Use the raw minute series, including a predecessor outside the chart window.
         with psycopg.connect(self.url, row_factory=dict_row) as conn:

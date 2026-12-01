@@ -98,6 +98,16 @@ class CollectorClient:
     async def health(self) -> dict[str, Any]:
         return await self._get("/health")
 
+    async def decision(self, symbol: str, target_points: int, horizon_days: int) -> dict[str, Any]:
+        return await self._get(
+            "/api/decision/si",
+            params={
+                "symbol": self.validate_symbol(symbol),
+                "target_points": target_points,
+                "horizon_days": horizon_days,
+            },
+        )
+
     async def oversold_research(
         self, symbol: str, timeframe: str, thresholds: str, horizons: str
     ) -> dict[str, Any]:
