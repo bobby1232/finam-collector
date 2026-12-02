@@ -68,7 +68,11 @@ HTTP sample was 85.8 ms. The workspace requirements are 2 s and 300 ms.
 | 100,000 | 7.03 s | 186.8 / 59.1 ms | 334.6 / 140.2 ms |
 
 The 100,000-candle Linux emulation sample missed the 100 ms tail target.
-The native Collector host has a different runtime. A local 820,000-minute
+A native Ubuntu 26.04 GitHub runner also exceeded the target in its first
+benchmark sample (126.7 ms p95), and its font and layout stack differed
+from the Linux baseline for two sizes. Chart Engine CI uses the pinned
+Chromium Noble container that generated the Linux baseline. The native
+Collector host has a different runtime. A local 820,000-minute
 synthetic PostgreSQL stress set measured initial 1m 35 ms, 3m 36 ms,
 4h 324 ms and 1M 958 ms through FastAPI TestClient. Each full traversal
 verified ordering, uniqueness and count.

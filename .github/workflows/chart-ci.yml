@@ -25,15 +25,14 @@ permissions:
 
 jobs:
   chart:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    container: mcr.microsoft.com/playwright:v1.61.1-noble@sha256:5b8f294aff9041b7191c34a4bab3ac270157a28774d4b0660e9743297b697e48
     timeout-minutes: 12
     services:
       postgres:
         image: postgres:16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432/tcp
         options: >-
           --health-cmd pg_isready
           --health-interval 5s
@@ -54,12 +53,12 @@ jobs:
       - run: pip install -r requirements.txt -r requirements-mcp-dev.txt
       - run: pytest -q tests/test_chart_api.py
         env:
-          CHART_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+          CHART_TEST_DATABASE_URL: postgresql://postgres@postgres:5432/postgres
       - run: npm ci --no-audit --no-fund
         working-directory: frontend
       - run: npm run typecheck && npm run build
         working-directory: frontend
-      - run: npx playwright install --with-deps chromium && npm test
+      - run: npm test
         working-directory: frontend
         env:
           CHART_CAPTURE_DIR: ${{ runner.temp }}/chart-screenshots
