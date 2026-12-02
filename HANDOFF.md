@@ -5,6 +5,15 @@
 
 ## Активные задачи
 
+### EPIC 01 — Chart Engine
+
+- Управляемая ветка `ai/chart-engine`. Рабочая область `/chart`, восемь типов,
+  12 интервалов, WebSocket свечей, базовые индикаторы, настройки и экспорт.
+- Проверки, ограничения календаря, preview и rollback в
+  [отчёте EPIC 01](docs/epics/EPIC-01-CHART-ENGINE.md).
+- Состояние задачи, ссылки на PR и CI, точная ревизия и следующий шаг —
+  `ai-dev handoff finam chart-engine`.
+
 ### Production-релиз Collector и MCP — BLOCKED
 
 Целевой Git SHA — `ecefee97a834681d2fb8b8f800a9f87deb3c31d6`. Это проверенный

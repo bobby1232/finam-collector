@@ -6,6 +6,8 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from .chart_sessions import MOSCOW, window_rows
+
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS candles (
@@ -89,9 +91,13 @@ WHERE candles.source <> 'finam'
 
 INTERVALS = {
     "1m": None,
+    "3m": "3 minutes",
     "5m": "5 minutes",
     "15m": "15 minutes",
+    "30m": "30 minutes",
+    "45m": "45 minutes",
     "1h": "1 hour",
+    "2h": "2 hours",
     "4h": "4 hours",
     "1d": "1 day",
 }
@@ -421,6 +427,226 @@ class Database:
         with psycopg.connect(self.url) as conn, conn.cursor(row_factory=dict_row) as cur:
             cur.execute(query, (bucket, ticker, start, end, limit))
             return list(cur.fetchall())
+
+    def chart_history(
+        self,
+        ticker: str,
+        market: str | None,
+        interval: str,
+        width: int | None,
+        now: datetime,
+        limit: int,
+        *,
+        before: datetime | None = None,
+        since: datetime | None = None,
+        around: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        # A regular trading day can include a previous evening and weekend/holiday
+        # sessions. Read those raw observations before filtering on the bucket label.
+        raw_end = min(now, before) if before else now
+        if around and around < now:
+            span = timedelta(minutes=width) if width else timedelta(
+                days={"1D": 1, "1W": 7, "1M": 31}[interval]
+            )
+            raw_end = min(now, around + span)
+        raw_start = since - timedelta(days=10) if since and width is None else since
+        minute_limit = (limit + int(around is not None)) * width + 1 if width is not None else None
+        if interval == "1D":
+            minute_limit = (limit + 10) * 1440
+
+        raw_conditions = ["ticker = %s", "timeframe = 'TIME_FRAME_M1'", "ts < %s"]
+        raw_params: list[Any] = [ticker, raw_end]
+        if raw_start:
+            raw_conditions.append("ts >= %s")
+            raw_params.append(raw_start)
+        raw_where = " AND ".join(raw_conditions)
+        if minute_limit is not None:
+            raw_range = f"SELECT ts FROM candles WHERE {raw_where} ORDER BY ts DESC LIMIT %s"
+            bounds_params = (*raw_params, minute_limit)
+        else:
+            raw_range = f"SELECT ts FROM candles WHERE {raw_where} ORDER BY ts ASC LIMIT 1"
+            bounds_params = tuple(raw_params)
+
+        bucket = {
+            "1D": "sessions.trading_date::timestamp AT TIME ZONE 'Europe/Moscow'",
+            "1W": "date_trunc('week', sessions.trading_date::timestamp) AT TIME ZONE 'Europe/Moscow'",
+            "1M": "date_trunc('month', sessions.trading_date::timestamp) AT TIME ZONE 'Europe/Moscow'",
+        }.get(interval, "date_bin(%s::interval, m.ts, sessions.opens)")
+        # Predicates are fixed SQL fragments. All external inputs remain bound values.
+        bucket_conditions = []
+        bucket_params: list[Any] = []
+        for cutoff, operator in ((before, "<"), (since, ">="), (around, "<=")):
+            if cutoff:
+                bucket_conditions.append(f"bucket_time {operator} %s")
+                bucket_params.append(cutoff)
+        bucket_where = "WHERE " + " AND ".join(bucket_conditions) if bucket_conditions else ""
+        with psycopg.connect(self.url) as conn, conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(f"SELECT min(ts) AS start FROM ({raw_range}) AS tail", bounds_params)
+            first = cur.fetchone()["start"]
+            if first is None:
+                return []
+            start_day = first.astimezone(MOSCOW).date()
+            end_day = raw_end.astimezone(MOSCOW).date()
+            schedule = window_rows(market, start_day, end_day)
+            if width is None:
+                cur.execute(
+                    f"""
+                    WITH sessions AS (
+                        SELECT * FROM jsonb_to_recordset(%s) AS s (
+                            opens timestamptz, closes timestamptz,
+                            trading_date date, classified boolean
+                        )
+                    ), session_totals AS (
+                        SELECT {bucket} AS bucket_time, trading_date, classified, bars.*
+                        FROM sessions
+                        CROSS JOIN LATERAL (
+                            SELECT (array_agg(open ORDER BY ts))[1] AS open,
+                                   max(high) AS high, min(low) AS low,
+                                   (array_agg(close ORDER BY ts DESC))[1] AS close,
+                                   sum(volume) AS volume,
+                                   count(*) AS minute_count, count(volume) AS minutes_with_volume,
+                                   min(ts) AS first_minute, max(ts) AS last_minute,
+                                   max(updated_at) AS updated_at,
+                                   min(source) AS first_source, max(source) AS last_source,
+                                   count(contract) AS tagged,
+                                   array_agg(DISTINCT contract) FILTER (
+                                       WHERE contract IS NOT NULL
+                                   ) AS contracts
+                            FROM candles
+                            WHERE ticker=%s AND timeframe='TIME_FRAME_M1'
+                              AND ts >= greatest(sessions.opens, %s)
+                              AND ts < least(sessions.closes, %s)
+                        ) AS bars
+                        WHERE bars.minute_count > 0
+                    ), in_range AS MATERIALIZED (
+                        SELECT * FROM session_totals {bucket_where}
+                    ), contracts AS (
+                        SELECT bucket_time, min(contract) AS contract,
+                               count(DISTINCT contract) AS contract_count
+                        FROM in_range CROSS JOIN LATERAL unnest(contracts) AS contract
+                        GROUP BY bucket_time
+                    ), grouped AS (
+                        SELECT bucket_time AS timestamp,
+                               CASE WHEN bool_and(classified) THEN min(trading_date) END AS trading_date,
+                               bool_and(classified) AS session_classified,
+                               (array_agg(open ORDER BY first_minute))[1] AS open,
+                               max(high) AS high, min(low) AS low,
+                               (array_agg(close ORDER BY last_minute DESC))[1] AS close,
+                               CASE WHEN sum(minutes_with_volume) = sum(minute_count)
+                                    THEN sum(volume) END AS volume,
+                               sum(minute_count)::bigint AS minute_count,
+                               sum(minutes_with_volume)::bigint AS minutes_with_volume,
+                               max(last_minute) AS last_minute, max(updated_at) AS updated_at,
+                               CASE WHEN min(first_source) = max(last_source) THEN min(first_source)
+                                    ELSE 'mixed' END AS source,
+                               sum(tagged) AS tagged
+                        FROM in_range
+                        GROUP BY bucket_time
+                        ORDER BY bucket_time DESC
+                        LIMIT %s
+                    )
+                    SELECT grouped.*,
+                           CASE WHEN tagged = minute_count AND contract_count = 1
+                                THEN contracts.contract END AS contract,
+                           coalesce(contract_count, 0) AS contract_count
+                    FROM grouped LEFT JOIN contracts ON grouped.timestamp=contracts.bucket_time
+                    ORDER BY timestamp
+                    """,
+                    (Jsonb(schedule), ticker, first, raw_end, *bucket_params, limit),
+                )
+                return list(cur.fetchall())
+            cur.execute(
+                f"""
+                WITH sessions AS MATERIALIZED (
+                    SELECT * FROM jsonb_to_recordset(%s) AS s (
+                        wall_date date, opens timestamptz, closes timestamptz,
+                        trading_date date, classified boolean
+                    )
+                ), labelled AS (
+                    SELECT m.*, {bucket} AS bucket_time,
+                           sessions.closes AS session_end,
+                           sessions.trading_date, sessions.classified
+                    FROM sessions
+                    CROSS JOIN LATERAL (
+                        SELECT ts, open, high, low, close, volume, source, contract, updated_at
+                        FROM candles
+                        WHERE ticker=%s AND timeframe='TIME_FRAME_M1'
+                          AND ts >= greatest(sessions.opens, %s)
+                          AND ts < least(sessions.closes, %s)
+                        OFFSET 0
+                    ) AS m
+                ), grouped AS (
+                    SELECT bucket_time AS timestamp, min(session_end) AS session_end,
+                           CASE WHEN bool_and(classified) THEN min(trading_date) END AS trading_date,
+                           bool_and(classified) AS session_classified,
+                           (array_agg(open ORDER BY ts))[1] AS open,
+                           max(high) AS high, min(low) AS low,
+                           (array_agg(close ORDER BY ts DESC))[1] AS close,
+                           CASE WHEN count(volume) = count(*) THEN sum(volume) END AS volume,
+                           count(*) AS minute_count, count(volume) AS minutes_with_volume,
+                           min(ts) AS first_minute, max(ts) AS last_minute,
+                           max(updated_at) AS updated_at,
+                           CASE WHEN min(source) = max(source) THEN min(source)
+                                ELSE 'mixed' END AS source,
+                           CASE WHEN count(contract) = count(*) AND min(contract) = max(contract)
+                                THEN min(contract) END AS contract,
+                           count(DISTINCT contract) AS contract_count
+                    FROM labelled
+                    {bucket_where}
+                    GROUP BY bucket_time
+                    ORDER BY bucket_time DESC
+                    LIMIT %s
+                )
+                SELECT * FROM grouped ORDER BY timestamp
+                """,
+                (
+                    Jsonb(schedule),
+                    *([f"{width} minutes"] if width is not None else []),
+                    ticker, first, raw_end, *bucket_params, limit,
+                ),
+            )
+            return list(cur.fetchall())
+
+    def chart_tail_revision(
+        self, ticker: str, observations: int,
+    ) -> tuple[datetime | None, str | None]:
+        """Fingerprint recent market values without counting unchanged ingestion upserts."""
+        with psycopg.connect(self.url) as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT max(ts), md5(string_agg(recent::text, chr(10) ORDER BY ts))
+                FROM (
+                    SELECT ts, open, high, low, close, volume, source, contract
+                    FROM candles WHERE ticker=%s AND timeframe='TIME_FRAME_M1'
+                    ORDER BY ts DESC LIMIT %s
+                ) AS recent
+                """,
+                (ticker, observations),
+            )
+            latest, revision = cur.fetchone()
+            return latest, revision
+
+    def chart_instrument_bounds(self, symbols: list[str]) -> list[dict[str, Any]]:
+        """Indexed first/latest observations, without scanning history for each symbol."""
+        with psycopg.connect(self.url, row_factory=dict_row) as conn:
+            return list(conn.execute(
+                """
+                SELECT requested.symbol, earliest.ts AS earliest_ts, latest.ts AS latest_ts,
+                       latest.source, latest.updated_at, latest.contract
+                FROM unnest(%s::text[]) WITH ORDINALITY AS requested(symbol, position)
+                LEFT JOIN LATERAL (
+                    SELECT ts FROM candles WHERE ticker=requested.symbol AND timeframe='TIME_FRAME_M1'
+                    ORDER BY ts ASC LIMIT 1
+                ) earliest ON true
+                LEFT JOIN LATERAL (
+                    SELECT ts, source, updated_at, contract FROM candles
+                    WHERE ticker=requested.symbol AND timeframe='TIME_FRAME_M1'
+                    ORDER BY ts DESC LIMIT 1
+                ) latest ON true
+                ORDER BY requested.position
+                """,
+                (symbols,),
+            ).fetchall())
 
     def save_trades(self, ticker: str, trades: list[dict[str, Any]]) -> None:
         if not trades:

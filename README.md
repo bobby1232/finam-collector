@@ -203,3 +203,31 @@ certificate verification. The bundled certificate was obtained from
 following [MOEX's instructions](https://www.moex.com/n106155?nt=112).
 Its SHA-256 fingerprint is
 `D26D2D0231B7C39F92CC738512BA54103519E4405D68B5BD703E9788CA8ECF31`.
+
+## Chart Engine
+
+Open [/chart](/chart) from the internal Collector dashboard. The workspace
+discovers instruments from Collector configuration, displays eight chart types
+over twelve intraday and calendar intervals, and supports session-aware
+history, basic indicators, saved settings and image or CSV export. It consumes
+observed PostgreSQL candles through the Collector and receives updates at the
+source polling cadence.
+
+- [Architecture and data flow](ARCHITECTURE.md)
+- [Chart HTTP and WebSocket API](docs/CHART_API.md)
+- [EPIC 01 verification, preview, release and rollback](docs/epics/EPIC-01-CHART-ENGINE.md)
+
+### Build and verify
+
+- Run `npm ci --prefix frontend`, `npm --prefix frontend run typecheck`, and
+  `npm --prefix frontend run build` for local development. The build outputs
+  `app/static/chart/`. Run `app.main:app` via Uvicorn as for the dashboard.
+- Run `npm --prefix frontend exec -- playwright install chromium` and
+  `npm --prefix frontend test` for Chromium checks. Set `CHART_PYTHON` to
+  the project's Python executable if needed. Browser fixtures stay in tests.
+- Run `pytest -q tests/test_chart_api.py` with `CHART_TEST_DATABASE_URL` set
+  to a disposable PostgreSQL 16 database. The suite creates schema and fixture
+  candles.
+- The Collector Dockerfile bundles the frontend, TradingView NOTICE and
+  applicable licenses. Chart Engine CI tests PostgreSQL aggregation,
+  Chromium interactions and packaged routes.
