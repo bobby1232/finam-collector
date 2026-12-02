@@ -1,0 +1,61 @@
+"""Run one private Telegram worker per rules database."""
+
+import asyncio
+import logging
+import os
+import re
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+
+from .bot import Bot
+from .clients import Collector, Telegram
+from .store import Store
+
+
+async def main() -> None:
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+    if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
+        raise SystemExit("Set TELEGRAM_BOT_TOKEN through the runtime secret store.")
+    try:
+        admins = {int(item) for item in os.environ.get("TELEGRAM_ADMIN_IDS", "").split(",")}
+        raw_group = os.environ.get("TELEGRAM_SIGNALS_CHAT_ID")
+        group = int(raw_group) if raw_group else None
+    except ValueError:
+        raise SystemExit("Configure numeric Telegram admin IDs and optional group ID.") from None
+    if not admins or min(admins) <= 0 or (group is not None and group >= 0):
+        raise SystemExit("Admin IDs must be positive. The Telegram group ID must be negative.")
+
+    collector_url = os.environ.get("COLLECTOR_URL", "")
+    base = urlsplit(collector_url)
+    if (
+        base.scheme not in {"http", "https"}
+        or not base.hostname
+        or base.username
+        or base.password
+        or base.query
+        or base.fragment
+    ):
+        raise SystemExit(
+            "Set COLLECTOR_URL to the private Collector HTTP base URL without credentials."
+        )
+
+    store = Store(Path(os.environ.get("SIGNALS_DB_PATH", "/data/signals.sqlite3")))
+    async with (
+        httpx.AsyncClient(base_url=collector_url, timeout=12, trust_env=False) as market,
+        httpx.AsyncClient(
+            base_url="https://api.telegram.org", timeout=35, trust_env=False
+        ) as telegram,
+        asyncio.TaskGroup() as tasks,
+    ):
+        bot = Bot(store, Collector(market), Telegram(telegram, token), admins, group)
+        tasks.create_task(bot.run_admin())
+        tasks.create_task(bot.run_signals())
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+    # HTTP request URLs contain the Telegram token.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    asyncio.run(main())

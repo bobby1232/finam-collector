@@ -231,3 +231,10 @@ source polling cadence.
 - The Collector Dockerfile bundles the frontend, TradingView NOTICE and
   applicable licenses. Chart Engine CI tests PostgreSQL aggregation,
   Chromium interactions and packaged routes.
+
+## Telegram signal worker
+
+An independent Telegram worker reads Collector candles, evaluates operator-defined
+buy rules, and posts a PNG when a rule transitions into a match. Rules and the
+delivery journal are available in the bot's private admin chat. See
+[setup and rule syntax](docs/TELEGRAM_SIGNALS.md).

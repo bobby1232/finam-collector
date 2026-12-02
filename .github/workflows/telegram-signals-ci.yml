@@ -1,0 +1,41 @@
+name: Telegram Signals CI
+
+on:
+  push:
+    paths:
+      - "telegram_signals/**"
+      - "finam_mcp/analytics.py"
+      - "finam_mcp/market.py"
+      - "requirements-telegram-signals.txt"
+      - "Dockerfile.telegram-signals"
+      - ".github/workflows/telegram-signals-ci.yml"
+  pull_request:
+    paths:
+      - "telegram_signals/**"
+      - "finam_mcp/analytics.py"
+      - "finam_mcp/market.py"
+      - "requirements-telegram-signals.txt"
+      - "Dockerfile.telegram-signals"
+      - ".github/workflows/telegram-signals-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  telegram-signals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+      - run: python -m pip install -r requirements-telegram-signals.txt pytest==9.0.2 pytest-asyncio==1.3.0 ruff==0.17.5
+      - run: ruff format --check telegram_signals && ruff check telegram_signals
+      - run: python -m pytest -q telegram_signals/tests
+      - run: docker build -f Dockerfile.telegram-signals -t finam-telegram-signals:ci .
+      - run: |
+          docker run --rm --network none finam-telegram-signals:ci             python -c "from pathlib import Path; from telegram_signals.store import Store; assert Store(Path('/data/smoke.sqlite3')).list_rules() == []"
