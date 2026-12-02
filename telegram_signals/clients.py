@@ -1,5 +1,6 @@
 """Read-only Collector access and Telegram Bot API transport."""
 
+import json
 import math
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
@@ -26,7 +27,19 @@ class Collector:
             if row["timeframe"] == "TIME_FRAME_M1"
         }
 
-    async def bars(self, symbol: str, interval: str, now: datetime) -> list[Bar]:
+    async def minute_rows(self, symbol: str, limit: int) -> list[Bar]:
+        response = await self.client.get(
+            "/bars", params={"symbol": symbol, "timeframe": "TIME_FRAME_M1", "limit": limit}
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if payload["symbol"] != symbol or payload["timeframe"] != "TIME_FRAME_M1":
+            raise ValueError("Unexpected candle series")
+        return payload["bars"]
+
+    async def bars(
+        self, symbol: str, interval: str, now: datetime, *, report: bool = False
+    ) -> list[Bar]:
         response = await self.client.get(
             "/api/analytics/candles",
             params={
@@ -36,15 +49,21 @@ class Collector:
                 "limit": 500,
             },
         )
-        if response.status_code == 404:
-            raw = await self.client.get(
-                "/bars", params={"symbol": symbol, "timeframe": "TIME_FRAME_M1", "limit": 500}
+        if response.status_code == 404 and report and interval != "1m":
+            # Even a continuous calendar has fewer than 10,000 buckets over these windows.
+            response = await self.client.get(
+                "/api/candles",
+                params={
+                    "symbol": symbol,
+                    "interval": interval,
+                    "timeframe": "TIME_FRAME_M1",
+                    "start": (now - timedelta(days=INTERVALS[interval])).isoformat(),
+                    "end": now.isoformat(),
+                    "max_points": 10000,
+                },
             )
-            raw.raise_for_status()
-            payload = raw.json()
-            if payload["symbol"] != symbol or payload["timeframe"] != "TIME_FRAME_M1":
-                raise ValueError("Unexpected candle series")
-            bars = aggregate_minutes(payload["bars"], interval)
+        if response.status_code == 404:
+            bars = aggregate_minutes(await self.minute_rows(symbol, 500), interval)
         else:
             response.raise_for_status()
             payload = response.json()
@@ -52,7 +71,7 @@ class Collector:
                 raise ValueError("Unexpected candle series")
             bars = payload["bars"]
 
-        ordered = sorted(bars, key=lambda bar: parse_timestamp(bar["timestamp"]))
+        ordered = sorted(bars, key=lambda bar: parse_timestamp(bar["timestamp"]))[-500:]
         times = [parse_timestamp(bar["timestamp"]) for bar in ordered]
         if len(set(times)) != len(times) or any(t > now for t in times):
             raise ValueError("Invalid candle timeline")
@@ -169,4 +188,18 @@ class Telegram:
             "sendPhoto",
             data={"chat_id": chat, "caption": caption},
             files={"photo": ("signal.png", png, "image/png")},
+        )
+
+    async def photo_album(self, chat: int, pages: tuple[bytes, bytes], caption: str) -> None:
+        media = [
+            {"type": "photo", "media": "attach://market", "caption": caption},
+            {"type": "photo", "media": "attach://risk"},
+        ]
+        await self.call(
+            "sendMediaGroup",
+            data={"chat_id": chat, "media": json.dumps(media, ensure_ascii=False)},
+            files={
+                "market": ("market.png", pages[0], "image/png"),
+                "risk": ("risk.png", pages[1], "image/png"),
+            },
         )

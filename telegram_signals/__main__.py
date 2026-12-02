@@ -14,6 +14,23 @@ from .clients import Collector, Telegram
 from .store import Store
 
 
+def configured_url(name: str, *, optional: bool = False) -> str:
+    value = os.environ.get(name, "")
+    if optional and not value:
+        return ""
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise SystemExit(f"Set {name} to an HTTP(S) URL without credentials.")
+    return value
+
+
 async def main() -> None:
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
     if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
@@ -27,19 +44,8 @@ async def main() -> None:
     if not admins or min(admins) <= 0 or (group is not None and group >= 0):
         raise SystemExit("Admin IDs must be positive. The Telegram group ID must be negative.")
 
-    collector_url = os.environ.get("COLLECTOR_URL", "")
-    base = urlsplit(collector_url)
-    if (
-        base.scheme not in {"http", "https"}
-        or not base.hostname
-        or base.username
-        or base.password
-        or base.query
-        or base.fragment
-    ):
-        raise SystemExit(
-            "Set COLLECTOR_URL to the private Collector HTTP base URL without credentials."
-        )
+    collector_url = configured_url("COLLECTOR_URL")
+    mcp_health_url = configured_url("MCP_HEALTH_URL", optional=True)
 
     store = Store(Path(os.environ.get("SIGNALS_DB_PATH", "/data/signals.sqlite3")))
     async with (
@@ -49,7 +55,9 @@ async def main() -> None:
         ) as telegram,
         asyncio.TaskGroup() as tasks,
     ):
-        bot = Bot(store, Collector(market), Telegram(telegram, token), admins, group)
+        bot = Bot(
+            store, Collector(market), Telegram(telegram, token), admins, group, mcp_health_url
+        )
         tasks.create_task(bot.run_admin())
         tasks.create_task(bot.run_signals())
 

@@ -13,6 +13,8 @@ from finam_mcp.market import MOSCOW, full_bucket
 
 from .card import number, render
 from .clients import Collector, Telegram, TelegramRejected, TelegramUnavailable
+from .recommendation import fetch_report, parse_arguments, resolve_symbol
+from .recommendation_card import render_recommendation
 from .rules import Rule, evaluate, metrics, parse_rule
 from .store import Store
 
@@ -24,6 +26,7 @@ HELP = """Правила сигналов на покупку
 /rule SYMBOL TF "Название" условие & условие — сохранить правило
 /enable ID и /disable ID — включить или выключить
 /preview ID — PNG в личном чате
+/recomendation [символ] — разбор сценариев входа
 /deliveries — журнал доставки
 
 Интервалы: 1m, 5m, 15m, 1h.
@@ -39,12 +42,14 @@ class Bot:
         telegram: Telegram,
         admins: set[int],
         group: int | None,
+        mcp_health_url: str | None = None,
     ):
         self.store = store
         self.collector = collector
         self.telegram = telegram
         self.admins = admins
         self.group = group
+        self.mcp_health_url = mcp_health_url
 
     async def scan(self, now: datetime | None = None) -> None:
         if self.group is None:
@@ -135,6 +140,9 @@ class Bot:
                 reply = self.toggle(command, self.rule_id(arguments))
             elif command == "/preview":
                 await self.preview(sender, self.rule_id(arguments))
+                return
+            elif command in {"/recomendation", "/recommendation"}:
+                await self.recommendation(sender, arguments)
                 return
             elif command == "/deliveries":
                 reply = self.delivery_table()
@@ -237,6 +245,21 @@ class Bot:
             chat,
             png,
             f"Предпросмотр правила #{rule.id} · отправка в группу выключена для предпросмотра.",
+        )
+
+    async def recommendation(self, chat: int, arguments: str) -> None:
+        requested, terms = parse_arguments(arguments)
+        symbol = resolve_symbol(requested, await self.collector.symbols())
+        report = await fetch_report(
+            self.collector, symbol, datetime.now(UTC), terms, self.mcp_health_url
+        )
+        try:
+            pages = render_recommendation(report)
+        except (OSError, ValueError, RuntimeError):
+            await self.telegram.message(chat, "Не удалось сформировать карточку анализа.")
+            return
+        await self.telegram.photo_album(
+            chat, pages, f"{symbol} · {report.decision}\n{report.summary}"
         )
 
     async def run_signals(self) -> None:
