@@ -27,6 +27,7 @@ from .config import (
     SI_ROLLOVER_AT,
     backfill_start_for,
 )
+from .chart_api import router as chart_router
 from .db import Database, INTERVALS
 from .finam import FinamClient
 from .market_data import collect_open_interest, collect_trades
@@ -461,6 +462,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Finam Quotes Collector", lifespan=lifespan)
+app.state.collector_runtime = state
 
 
 @app.get("/", include_in_schema=False)
@@ -644,3 +646,5 @@ from app.research_api import router as research_router
 app.include_router(research_router)
 
 app.include_router(market_router)
+
+app.include_router(chart_router)

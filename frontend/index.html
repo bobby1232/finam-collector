@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Графики · Finam Collector</title>
+  <link rel="stylesheet" href="/chart/assets/chart.css">
+  <script type="module" src="/chart/assets/chart.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">⌁</span> Finam Collector</div>
+    <nav aria-label="Разделы"><a href="/">Аналитика</a><a href="/chart" aria-current="page">Графики</a></nav>
+  </header>
+  <main>
+    <div class="page-heading">
+      <h1>График рынка</h1>
+      <button id="older" type="button" disabled>Загрузить ещё</button>
+    </div>
+    <section class="workspace" id="workspace" aria-label="Рыночный график">
+      <header class="toolbar" aria-label="Управление графиком">
+        <div class="instrument-controls">
+          <input id="instrument-search" type="search" aria-label="Поиск инструмента" placeholder="Поиск" autocomplete="off">
+          <label class="sr-only" for="symbol">Инструмент</label>
+          <select id="symbol" disabled></select>
+        </div>
+        <label class="sr-only" for="timeframe-select">Выбрать таймфрейм</label>
+        <select id="timeframe-select" title="Все таймфреймы"></select>
+        <div id="timeframes" class="button-group" role="group" aria-label="Избранные таймфреймы"></div>
+        <label class="sr-only" for="chart-type">Тип графика</label>
+        <select id="chart-type"></select>
+        <div class="button-group indicators" role="group" aria-label="Индикаторы">
+          <button type="button" id="volume" aria-pressed="true" title="Показать объём">Объём</button>
+          <button type="button" id="ema" aria-pressed="false" title="Экспоненциальная средняя">EMA 20</button>
+          <button type="button" id="indicators">Индикаторы</button>
+        </div>
+        <div class="button-group tools" role="group" aria-label="Настройки и экспорт">
+          <button type="button" id="settings" title="Настройки графика" aria-label="Настройки графика">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16M8 5v4m8 1v4m-6 1v4"/></svg>
+          </button>
+          <button type="button" id="fullscreen" title="Полноэкранный режим" aria-label="Полноэкранный режим">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></svg>
+          </button>
+          <button type="button" id="export-png" title="Экспорт графика в PNG" aria-label="Экспорт графика в PNG">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+          </button>
+        </div>
+      </header>
+      <div class="surface" id="surface">
+        <div id="chart" role="img" tabindex="0" aria-label="График цены и объёма выбранного инструмента"
+          title="Стрелки для перемещения, + и − для масштаба, End к последней свече"></div>
+        <div id="message" class="chart-message" hidden></div>
+        <div class="legend">
+          <div class="legend-title">
+            <strong id="candle-symbol"></strong>
+            <span id="candle-exchange"></span><span id="candle-time"></span>
+            <span class="tag" id="forming" hidden>Текущая</span>
+            <span class="tag synthetic" id="synthetic" hidden>Heikin Ashi · синтетические свечи</span>
+          </div>
+          <div class="legend-values" id="candle-values" hidden>
+            <span><abbr title="Открытие">O</abbr> <b id="open"></b></span>
+            <span><abbr title="Максимум">H</abbr> <b id="high"></b></span>
+            <span><abbr title="Минимум">L</abbr> <b id="low"></b></span>
+            <span><abbr title="Закрытие">C</abbr> <b id="close"></b></span>
+            <span>Объём <b id="traded"></b></span>
+            <span id="minute-count"></span>
+          </div>
+          <div class="legend-changes" id="raw-caption" hidden>
+            <span>Рыночные OHLC</span>
+            <span>Внутри свечи <b id="change-open"></b></span>
+            <span>К пред. закрытию <b id="change-prior"></b></span>
+          </div>
+        </div>
+        <div class="view-actions" role="group" aria-label="Навигация по графику">
+          <button type="button" id="fit" title="Сбросить масштаб и показать загруженные свечи">Весь диапазон</button>
+          <button type="button" id="latest">К последней →</button>
+        </div>
+        <div id="context-menu" class="context-menu" role="group" aria-label="Действия с графиком" hidden>
+          <button type="button" data-action="fit">Сбросить масштаб</button>
+          <button type="button" data-action="latest">К последней свече</button>
+          <button type="button" data-action="date">Перейти к дате</button>
+          <button type="button" data-action="copy" id="copy-png">Копировать PNG</button>
+          <button type="button" data-action="csv">Экспорт видимого OHLCV</button>
+          <button type="button" data-action="settings">Настройки</button>
+        </div>
+      </div>
+      <div class="navigation" aria-label="Диапазон графика">
+        <div id="ranges" class="button-group" role="group" aria-label="Быстрые диапазоны"></div>
+        <div class="button-group">
+          <button type="button" id="go-date">К дате</button>
+          <button type="button" id="actions" aria-expanded="false" aria-controls="context-menu">Действия</button>
+        </div>
+      </div>
+      <footer class="statusbar">
+        <span id="connection" role="status" data-state="connecting"></span>
+        <span id="status" role="status" data-state="loading">Загрузка данных</span>
+        <span id="collector-status"></span><span id="session-status"></span>
+        <span id="freshness" title="Время последней наблюдаемой минуты"></span>
+        <span id="source"></span>
+        <span id="notice" role="status"></span>
+        <button type="button" id="retry" hidden>Повторить</button>
+        <span id="timezone" class="timezone">МСК</span>
+      </footer>
+    </section>
+    <footer class="attribution">
+      <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a>
+      <span>·</span><a href="/chart/assets/NOTICE">NOTICE</a>
+      <span>·</span><a href="/chart/assets/LICENSE">Apache 2.0</a>
+      <span>·</span><a href="/chart/assets/LICENSE.fancy-canvas">MIT</a>
+    </footer>
+  </main>
+
+  <dialog id="settings-dialog" aria-labelledby="settings-title">
+    <header class="dialog-header"><h2 id="settings-title">Настройки графика</h2>
+      <button type="button" id="close-settings" aria-label="Закрыть настройки">×</button></header>
+    <form id="settings-form" class="dialog-body">
+      <fieldset id="appearance-settings"><legend>Оформление</legend>
+        <label>Тема<select id="theme" data-setting="theme"><option value="dark">Тёмная</option><option value="light">Светлая</option></select></label>
+        <label>Фон<input type="color" data-setting="background"></label>
+        <label>Цвет сетки<input type="color" data-setting="gridColor"></label>
+        <label><input type="checkbox" data-setting="grid"> Показать сетку</label>
+        <label>Цвет перекрестия<input type="color" data-setting="crosshairColor"></label>
+        <label><input type="checkbox" data-setting="crosshairVisible"> Показать перекрестие</label>
+        <label><input type="checkbox" data-setting="magnet"> Привязка перекрестия к цене</label>
+        <label>Шрифт<select data-setting="fontFamily"><option value="system-ui">Системный</option><option value="monospace">Моноширинный</option><option value="serif">С засечками</option></select></label>
+        <label>Размер текста<input type="number" min="10" max="20" data-setting="fontSize"></label>
+      </fieldset>
+      <fieldset><legend>Инструмент</legend>
+        <label>Рост<input type="color" data-setting="upColor"></label>
+        <label>Падение<input type="color" data-setting="downColor"></label>
+        <label>Граница роста<input type="color" data-setting="borderUpColor"></label>
+        <label>Граница падения<input type="color" data-setting="borderDownColor"></label>
+        <label>Тень роста<input type="color" data-setting="wickUpColor"></label>
+        <label>Тень падения<input type="color" data-setting="wickDownColor"></label>
+        <label><input type="checkbox" data-setting="borders"> Показывать границы</label>
+        <label><input type="checkbox" data-setting="wicks"> Показывать тени</label>
+      </fieldset>
+      <fieldset><legend>Ценовая шкала</legend>
+        <label>Режим<select data-setting="priceScale"><option value="normal">Обычная</option><option value="log">Логарифмическая</option><option value="percent">Процентная</option><option value="indexed">Индекс 100</option></select></label>
+        <label>Знаков после запятой<input type="number" min="0" max="10" placeholder="Авто" data-setting="precision"></label>
+        <label><input type="checkbox" data-setting="invert"> Инверсия</label>
+        <label><input type="checkbox" data-setting="autoScale"> Автомасштаб</label>
+        <label><input type="checkbox" data-setting="lastPrice"> Последняя цена и линия</label>
+      </fieldset>
+      <fieldset><legend>Время</legend>
+        <label>Часовой пояс<select data-setting="timeZone"><option value="Europe/Moscow">Москва</option><option value="UTC">UTC</option><option value="local">Локальный</option></select></label>
+        <label>Дата<select data-setting="dateFormat"><option value="short">2 дек.</option><option value="numeric">02.12.2026</option></select></label>
+        <label>Время<select data-setting="timeFormat"><option value="24h">24 часа</option><option value="12h">12 часов</option></select></label>
+        <div id="favorite-choices" class="favorite-choices" aria-label="Избранные таймфреймы"></div>
+      </fieldset>
+      <fieldset id="indicator-settings"><legend>Индикаторы</legend>
+        <div id="study-choices"></div>
+        <label><input type="checkbox" data-setting="volume"> Показать объём</label>
+        <label><input type="checkbox" data-setting="volumePane"> Объём на отдельной панели</label>
+        <label>Высота объёма<input type="range" min="8" max="60" data-setting="volumeHeight"></label>
+        <label>Непрозрачность объёма<input type="range" min="5" max="100" data-setting="volumeOpacity"></label>
+      </fieldset>
+      <details class="diagnostics"><summary>Диагностика графика</summary><dl id="metrics"></dl></details>
+    </form>
+    <footer class="dialog-footer"><button type="button" id="restore-settings">Восстановить настройки</button></footer>
+  </dialog>
+  <dialog id="date-dialog" aria-labelledby="date-title">
+    <form id="date-form" class="dialog-body">
+      <h2 id="date-title">Перейти к дате</h2>
+      <label>Дата и время<input id="date-target" type="datetime-local" required></label>
+      <div class="button-group">
+        <button type="submit">Перейти</button><button type="button" id="cancel-date">Отмена</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
