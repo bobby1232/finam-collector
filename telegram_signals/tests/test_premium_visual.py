@@ -1,0 +1,78 @@
+"""Render DEMO baselines and verify data-driven geometry and one-page PDF export."""
+
+import re
+from io import BytesIO
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+from PIL import Image, ImageChops, ImageStat
+from playwright.async_api import async_playwright
+
+from telegram_signals.reports.charts import candle_chart, volume_chart
+from telegram_signals.reports.renderer import build_html, render_pdf, render_png
+from telegram_signals.tests.premium_fixtures import CASES, make_report
+
+BASELINES = Path(__file__).parent / "visual-baselines"
+ZONE = ZoneInfo("Europe/Moscow")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", CASES)
+async def test_premium_card_matches_demonstration_baseline(case):
+    report = make_report(case)
+    screenshot = await render_png(report)
+    with Image.open(BytesIO(screenshot)) as actual, Image.open(BASELINES / f"{case}.png") as base:
+        assert actual.width == 1080
+        assert 1400 <= actual.height <= 2600
+        assert abs(actual.height / actual.width - base.height / base.width) < 0.06
+        scaled = actual.convert("RGB").resize(base.size, Image.Resampling.LANCZOS)
+        difference = ImageChops.difference(scaled, base.convert("RGB"))
+        assert sum(ImageStat.Stat(difference).mean) / (3 * 255) < 0.035
+
+
+@pytest.mark.asyncio
+async def test_cyrillic_and_layout_fit_photo_and_pdf():
+    report = make_report("wait-long")
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        try:
+            page = await browser.new_page(viewport={"width": 960, "height": 1920}, offline=True)
+            await page.set_content(build_html(report, width=960))
+            await page.evaluate("document.fonts.ready")
+            assert await page.get_by_role("heading", name="Анализ входа в позицию").is_visible()
+            assert await page.evaluate("document.fonts.check('16px Inter', 'Анализ')")
+            boxes = await page.locator("main > *").evaluate_all(
+                "(nodes) => nodes.map(n => n.getBoundingClientRect().toJSON())"
+            )
+            assert all(box["left"] >= 0 and box["right"] <= 960 for box in boxes)
+            assert all(
+                one["bottom"] <= two["top"] for one, two in zip(boxes, boxes[1:], strict=False)
+            )
+            assert await page.locator("main").evaluate(
+                "(n) => [...n.querySelectorAll('section, table, aside, footer')]"
+                ".every(x => x.scrollWidth <= x.clientWidth + 1)"
+            )
+        finally:
+            await browser.close()
+
+    pdf = await render_pdf(report, width=960)
+    assert pdf.startswith(b"%PDF-")
+    assert len(re.findall(rb"/Type\s*/Page\b", pdf)) == 1
+
+
+def test_chart_and_volume_present_observed_numeric_values():
+    report = make_report("volatile")
+    chart = candle_chart(report, ZONE)
+    assert len(chart["bars"]) == len(report.candles)
+    assert chart["bars"][-1]["partial"]
+    assert chart["quote"]["value"] == report.price
+    assert chart["quote"]["line"]
+    assert all(
+        chart["top"] <= bar["high"] <= bar["body_top"] <= bar["low"] <= chart["bottom"]
+        for bar in chart["bars"]
+    )
+    volume = volume_chart(report.volume, ZONE)
+    peak = max(row["value"] for row in volume if row["value"] is not None)
+    for row in volume:
+        assert row["percentage"] == pytest.approx((row["value"] or 0) * 100 / peak, abs=0.001)

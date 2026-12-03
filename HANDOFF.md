@@ -5,6 +5,13 @@
 
 ## Активные задачи
 
+### Telegram-бот сигналов
+
+- Ветка `ai/telegram-signals`. Отдельный воркер, таблица правил по инструментам,
+  сигналы по закрытым свечам и отчёты Premium V4 в PNG и PDF.
+  [Методология, конфигурация, визуальные эталоны](TELEGRAM_PREMIUM_V4_IMPLEMENTATION.md).
+- Состояние задачи — `ai-dev handoff finam telegram-signals`.
+
 ### EPIC 01 — Chart Engine
 
 - Управляемая ветка `ai/chart-engine`. Рабочая область `/chart`, восемь типов,

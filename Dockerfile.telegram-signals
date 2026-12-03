@@ -1,0 +1,20 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 reports \
+    && useradd --uid 10001 --gid 10001 --create-home reports \
+    && install -d -o 10001 -g 10001 /data
+COPY requirements-telegram-signals.txt .
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN pip install --no-cache-dir -r requirements-telegram-signals.txt \
+    && python -m playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
+COPY finam_mcp/__init__.py finam_mcp/analytics.py finam_mcp/market.py ./finam_mcp/
+COPY telegram_signals/*.py ./telegram_signals/
+COPY telegram_signals/reports ./telegram_signals/reports
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+USER 10001:10001
+VOLUME ["/data"]
+CMD ["python", "-m", "telegram_signals"]

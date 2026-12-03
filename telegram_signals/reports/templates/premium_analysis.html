@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ report.symbol }} · FINAM COLLECTOR</title>
+  <style>{{ css }}</style>
+</head>
+<body>
+{% macro icon(kind) %}
+<svg class="icon" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+{% if kind == 'market' %}<path d="M7 17v12m9-25v17m9-13v16"/><path d="M5 19h4v7H5zm9-11h4v9h-4zm9 4h4v8h-4z" fill="currentColor"/>
+{% elif kind == 'wave' %}<path d="M2 17h5l4-9 5 17 5-18 4 10h5"/>
+{% elif kind == 'bars' %}<path d="M4 20h5v9H4zm9-7h5v16h-5zm9-9h5v25h-5z" fill="currentColor"/>
+{% elif kind == 'target' %}<path d="M26 14a12 12 0 1 1-8-9M20 17a6 6 0 1 1-4-6m0 8L29 6m-7 0 7 0 0 7"/>
+{% elif kind == 'check' %}<circle cx="16" cy="16" r="13"/><path d="m9 16 5 5 9-10"/>
+{% else %}<circle cx="16" cy="16" r="12"/><path d="M16 15v7m0-12v.1"/>{% endif %}
+</svg>
+{% endmacro %}
+{% macro section_title(kind, index, title) %}
+<h2>{{ icon(kind) }}<span>{{ index }}. {{ title }}</span></h2>
+{% endmacro %}
+{% macro value(label, data, cls='', suffix='') %}
+<div><span class="field">{{ label }}</span><strong class="{{ cls }}">{{ data|amount }}{% if data is not none %}{{ suffix }}{% endif %}</strong></div>
+{% endmacro %}
+{% set scenario = report.long if report.side == 'LONG' else report.short if report.side == 'SHORT' else none %}
+{% set decision = ('WAIT → ' ~ report.side) if report.side and report.status in ['WAIT', 'LONG ZONE NEAR', 'SHORT ZONE NEAR'] else (report.side if report.status == 'ENTRY CONFIRMED' else label) %}
+<main style="--scale: {{ width / 1080 }}" data-status="{{ report.status }}">
+  <header class="panel hero {{ tone }}">
+    <div class="brand">{{ icon('bars') }} FINAM COLLECTOR {% if report.is_demo %}<span class="demo">DEMO</span>{% endif %}</div>
+    <h1>Анализ входа в позицию</h1>
+    <div class="hero-meta"><strong>{{ report.symbol.split('@')[0] }}</strong><time datetime="{{ report.generated_at.isoformat() }}">{{ report.generated_at|local_time(zone, '%d.%m.%Y · %H:%M') }} {{ zone_label }}</time></div>
+    <div class="hero-row">
+      <div class="quote"><strong>{{ report.price|amount }}</strong>
+        {% if report.change_points is not none %}<div class="change {{ report.change_points|change_color }}"><b>{{ report.change_points|amount(2, true) }}{% if report.asset_unit == 'контр.' %} п.{% endif %} ({{ report.change_pct|percent }})</b><small>{{ report.reference_label }} · {{ report.reference_at|local_time(zone) }}</small></div>{% endif %}
+      </div>
+      <span class="badge {{ tone }}">{{ label }}{% if report.status == 'ENTRY CONFIRMED' %} · {{ report.side }}{% endif %}</span>
+    </div>
+  </header>
+
+  <section class="panel" aria-label="Динамика рынка">
+    <div class="section-top">{{ section_title('market', '1', 'Динамика рынка') }}<span class="muted">{{ report.chart_timeframe }} · {{ zone_label }}</span></div>
+    {% if chart %}
+    <svg class="chart" viewBox="0 0 {{ chart.width }} {{ chart.height }}" role="img" aria-label="Свечи и ценовые уровни">
+      {% for tick in chart.ticks %}<line class="grid" x1="{{ chart.left }}" x2="{{ chart.right }}" y1="{{ tick.y }}" y2="{{ tick.y }}"/>{% if not tick.hide_label %}<text class="axis" x="{{ chart.right + 14 }}" y="{{ tick.y }}" dy=".35em">{{ tick.value|amount }}</text>{% endif %}{% endfor %}
+      {% if chart.band %}<rect class="zone {{ chart.band.color }}" x="{{ chart.left }}" width="{{ chart.right - chart.left }}" y="{{ chart.band.y }}" height="{{ chart.band.height }}"/>{% endif %}
+      {% for level in chart.levels %}<line class="level" x1="{{ chart.left }}" x2="{{ chart.right }}" y1="{{ level.y }}" y2="{{ level.y }}"><title>{{ level.name }}</title></line>{% endfor %}
+      {% for bar in chart.bars %}
+      <g class="candle {{ bar.color }}{% if bar.partial %} partial{% endif %}">
+        <line x1="{{ bar.x }}" x2="{{ bar.x }}" y1="{{ bar.high }}" y2="{{ bar.low }}"/>
+        <rect x="{{ bar.left }}" y="{{ bar.body_top }}" width="{{ bar.width }}" height="{{ bar.body_height }}" rx="1"/>
+      </g>
+      {% endfor %}
+      {% for extreme in chart.extrema %}<circle class="extreme" cx="{{ extreme.x }}" cy="{{ extreme.y }}" r="2"/><text class="extreme-label" x="{{ extreme.x }}" y="{{ extreme.label_y }}" text-anchor="middle">{{ extreme.value|amount }}</text>{% endfor %}
+      {% if chart.quote %}
+        {% if chart.quote.line %}<line class="quote-line" x1="{{ chart.quote.line.x }}" y1="{{ chart.quote.line.y }}" x2="{{ chart.quote.x }}" y2="{{ chart.quote.y }}"/>{% endif %}
+        <circle class="quote-dot" cx="{{ chart.quote.x }}" cy="{{ chart.quote.y }}" r="4"/>
+        <rect class="quote-label-bg" x="{{ chart.right + 8 }}" y="{{ chart.quote.y - 11 }}" width="108" height="22" rx="5"/>
+        <text class="quote-label" x="{{ chart.right + 62 }}" y="{{ chart.quote.y }}" dy=".35em" text-anchor="middle">{{ chart.quote.value|amount }}</text>
+      {% endif %}
+      {% for mark in chart.times %}<text class="axis" x="{{ mark.x }}" y="{{ chart.bottom + 27 }}" text-anchor="middle">{{ mark.text }}</text>{% endfor %}
+    </svg>
+    <div class="market-foot"><div class="market-notes">{% for note in report.market_notes %}<span>{{ note }}</span>{% endfor %}</div>{% if chart.bars|selectattr('partial')|list %}<span class="partial-key">◇ Свеча формируется</span>{% endif %}</div>
+    {% else %}<p class="empty">Collector не вернул свечи для этого таймфрейма.</p>{% endif %}
+  </section>
+
+  <section class="panel" aria-label="Индикаторы">
+    {{ section_title('wave', '2', 'Индикаторы') }}
+    <div class="split indicators">
+      <table class="metrics">
+        <thead><tr><th>Индикатор</th>{% if report.previous_at %}<th>{{ report.previous_at|local_time(zone) }}</th>{% endif %}<th>{{ report.generated_at|local_time(zone) }}</th>{% if report.previous_at %}<th>Изменение</th>{% endif %}</tr></thead>
+        <tbody>
+        {% for row in report.indicators %}
+        <tr><th scope="row">{{ row.label }}</th>{% if report.previous_at %}<td>{{ row.previous|amount }}</td>{% endif %}<td>{{ row.current|amount }}</td>{% if report.previous_at %}<td class="{{ row.delta|change_color }}">{{ row.delta|amount(2, true) }}</td>{% endif %}</tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      <aside>{{ icon('info') }}{% for comment in report.comments %}<p>{{ comment }}</p>{% endfor %}</aside>
+    </div>
+  </section>
+
+  <section class="panel" aria-label="Анализ объёмов">
+    {{ section_title('bars', '3', 'Анализ объёмов') }}
+    <div class="split">
+      <div class="volumes">
+      {% for bar in volume %}
+        <div class="volume-row"><time>{{ bar.time }}</time>
+          <div class="volume-track"><div class="volume-fill {{ bar.color }}" style="width: {{ bar.percentage }}%"></div></div>
+          <strong>{{ bar.value|amount(0) }}</strong>
+        </div>
+      {% else %}<p class="empty">Нет завершённых свечей с доступной историей.</p>{% endfor %}
+      </div>
+      <aside>{{ icon('info') }}<p>{{ report.volume_comment }}</p>{% if volume %}<small>Объём · {{ report.asset_unit }}</small>{% endif %}</aside>
+    </div>
+  </section>
+
+  <section class="panel" aria-label="Потенциальная сделка">
+    {{ section_title('target', '4', 'Потенциальная сделка') }}
+    {% if report.trade %}
+    {% set trade = report.trade %}
+    <div class="trade-split">
+      <div class="trade {{ tone }}">
+        <b class="trade-head"><span class="{{ 'positive' if trade.side == 'LONG' else 'negative' }}">{{ '↗' if trade.side == 'LONG' else '↘' }} {{ trade.side }}</span> · {{ 'вход подтверждён' if report.status == 'ENTRY CONFIRMED' else 'условный сценарий' }}</b>
+        <div class="trade-values">
+        {{ value('Расчётный вход', trade.entry) }}{{ value('Stop Loss', trade.stop, 'negative') }}
+        {{ value('Take Profit 1', trade.target1, 'positive') }}{{ value('Take Profit 2', trade.target2, 'positive') }}
+        </div>
+        <small>{{ report.confirmation }}</small>
+      </div>
+      <dl class="risk">
+        <div><dt>Риск</dt><dd class="negative">{{ trade.risk_points|amount }} п.</dd></div>
+        <div><dt>Потенциал TP1</dt><dd>{{ trade.tp1_points|amount }} п.</dd></div>
+        <div><dt>Потенциал TP2</dt><dd class="positive">{{ trade.tp2_points|amount }} п.</dd></div>
+        <div><dt>Gross R/R · TP2</dt><dd>1 : {{ trade.gross_rr|amount }}</dd></div>
+        <div><dt>Net R/R · TP2</dt><dd>{{ ('1 : ' ~ (trade.net_rr|amount)) if trade.net_rr is not none else '—' }}</dd></div>
+      </dl>
+    </div>
+    {% if show_commission %}
+    <div class="cost">
+      <h3>Торговые издержки <small>{{ trade.quantity|amount(0) }} {{ report.asset_unit }} · {{ (trade.fee_rate * 100)|amount(3) }}% за сторону · закрытие на TP2</small></h3>
+      <div class="cost-grid">
+      {{ value('Открытие', trade.open_fee, '', ' ₽') }}{{ value('Закрытие', trade.close_fee, '', ' ₽') }}
+      {{ value('Комиссия всего', trade.total_fee, '', ' ₽') }}{{ value('Проскальзывание', trade.slippage_cost, '', ' ₽') }}
+      {{ value('Безубыточность', trade.breakeven) }}{{ value('Результат TP2', trade.net_profit, trade.net_profit|change_color, ' ₽') }}
+      {{ value('Убыток на SL', trade.net_loss, 'negative', ' ₽') }}
+      </div>
+    </div>
+    {% endif %}
+    {% else %}<p class="empty">{{ report.summary }}</p>{% endif %}
+  </section>
+
+  <section class="panel" aria-label="Итог">
+    {{ section_title('check', '5', 'Итог') }}
+    <div class="split verdict">
+      <div class="decision">
+        <strong class="badge {{ tone }}">{% if ' → ' in decision %}WAIT{% else %}{{ decision }}{% endif %}</strong>
+        {% if ' → ' in decision %}<span class="arrow">→</span><strong class="badge side {{ report.side|lower }}">{{ report.side }}</strong>{% endif %}
+        <p>{{ report.summary }}</p>
+        {% if report.valid_until %}<small>Актуален до {{ report.valid_until|local_time(zone) }} {{ zone_label }}</small>{% endif %}
+      </div>
+      <dl class="decision-grid">
+        <div><dt>Торговый сигнал</dt><dd>{{ decision }}</dd></div>
+        <div><dt>Приоритет</dt><dd>{{ report.priority }}</dd></div>
+        <div><dt>Зона наблюдения</dt><dd>{% if scenario %}{{ scenario.low|amount }}{% if scenario.high != scenario.low %}–{{ scenario.high|amount }}{% endif %}{% else %}—{% endif %}</dd></div>
+        <div><dt>Подтверждение</dt><dd>{{ report.confirmation }}</dd></div>
+        <div><dt>Отмена сценария</dt><dd>{{ report.invalidation }}</dd></div>
+        <div><dt>Альтернатива</dt><dd>{{ report.alternative }}</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <footer>
+    <div class="footer-head"><strong>FINAM COLLECTOR</strong><span>Свеча {{ report.last_candle_at|local_time(zone, '%d.%m %H:%M') }} · {{ report.freshness }}</span><span>{{ report.methodology }} · #{{ report.report_id }}</span></div>
+    <div class="health">{% for name, status in report.health %}<span>{{ name }} · {{ status }}</span>{% endfor %}</div>
+    <p>{{ report.limitations|join(' ') }}</p>
+  </footer>
+</main>
+</body>
+</html>
