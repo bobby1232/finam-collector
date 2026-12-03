@@ -77,7 +77,9 @@
 
 ## Запуск отдельного сервиса
 
-Собрать образ из корня репозитория.
+Собрать образ из корня репозитория. Dockerfile использует официальный образ
+Playwright со встроенным Chromium. При обновлении Playwright обновить вместе
+версию Python-пакета и тег с digest базового образа.
 
 ```sh
 docker build -f Dockerfile.telegram-signals -t finam-telegram-signals:local .
