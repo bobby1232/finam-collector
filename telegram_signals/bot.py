@@ -15,6 +15,7 @@ from .card import number, render
 from .clients import Collector, Telegram, TelegramRejected, TelegramUnavailable
 from .recommendation import fetch_report, parse_arguments, resolve_symbol
 from .recommendation_card import render_recommendation
+from .report_service import PremiumReports, ReportRenderError
 from .rules import Rule, evaluate, metrics, parse_rule
 from .store import Store
 
@@ -26,7 +27,8 @@ HELP = """Правила сигналов на покупку
 /rule SYMBOL TF "Название" условие & условие — сохранить правило
 /enable ID и /disable ID — включить или выключить
 /preview ID — PNG в личном чате
-/recomendation [символ] — разбор сценариев входа
+/analysis [символ] и /recomendation [символ] — разбор сценариев входа
+/publish_report [символ] — отчёт в настроенную группу
 /deliveries — журнал доставки
 
 Интервалы: 1m, 5m, 15m, 1h.
@@ -43,6 +45,7 @@ class Bot:
         admins: set[int],
         group: int | None,
         mcp_health_url: str | None = None,
+        reports: PremiumReports | None = None,
     ):
         self.store = store
         self.collector = collector
@@ -50,6 +53,7 @@ class Bot:
         self.admins = admins
         self.group = group
         self.mcp_health_url = mcp_health_url
+        self.reports = reports
 
     async def scan(self, now: datetime | None = None) -> None:
         if self.group is None:
@@ -88,6 +92,9 @@ class Bot:
                 )
                 if delivery is None:
                     continue
+                if self.reports:
+                    await self.deliver_report(delivery, symbol, interval, rule, current)
+                    continue
                 try:
                     png = render(rule, bars, values, checks)
                 except (OSError, ValueError, RuntimeError) as exc:
@@ -112,7 +119,55 @@ class Bot:
                     self.store.delivery(delivery, "sent")
                     LOG.info("Delivered signal %d for %s / %s", delivery, symbol, interval)
 
+    async def deliver_report(
+        self, delivery: int, symbol: str, interval: str, rule: Rule, now: datetime
+    ) -> None:
+        assert self.reports is not None and self.group is not None
+        state = "failed"
+        try:
+            result = await self.reports.send(
+                self.group,
+                symbol,
+                group=True,
+                rule=f"Условие правила #{rule.id} выполнено · {rule.name} · {interval}",
+                now=now,
+            )
+            if result in {"sent", "duplicate"}:
+                state = "sent"
+            elif result in {"uncertain", "pending"}:
+                state = "uncertain"
+        except TelegramUnavailable:
+            state = "uncertain"
+        except (*DATA_ERRORS, TelegramRejected, ReportRenderError) as exc:
+            LOG.warning("Premium delivery %d failed (%s)", delivery, type(exc).__name__)
+        self.store.delivery(delivery, state)
+
+    async def handle_callback(self, callback: dict) -> None:
+        if not self.reports:
+            return
+        sender = callback.get("from", {}).get("id")
+        chat = callback.get("message", {}).get("chat", {})
+        chat_id = chat.get("id")
+        is_group = self.group is not None and chat_id == self.group
+        is_private = chat_id == sender and chat.get("type") == "private"
+        callback_id = callback.get("id")
+        if not isinstance(callback_id, str):
+            return
+        if sender not in self.admins or not (is_group or is_private):
+            await self.telegram.acknowledge(callback_id, "Команда доступна администратору.")
+            return
+        try:
+            await self.reports.callback(
+                chat_id, callback_id, callback.get("data", ""), group=is_group
+            )
+        except (*DATA_ERRORS, ReportRenderError) as exc:
+            LOG.warning("Premium callback failed (%s)", type(exc).__name__)
+            await self.telegram.message(sender, "Не удалось сформировать отчёт.")
+
     async def handle(self, update: dict) -> None:
+        if "callback_query" in update:
+            await self.handle_callback(update["callback_query"])
+            return
         message = update.get("message", {})
         sender = message.get("from", {}).get("id")
         chat = message.get("chat", {})
@@ -141,14 +196,26 @@ class Bot:
             elif command == "/preview":
                 await self.preview(sender, self.rule_id(arguments))
                 return
-            elif command in {"/recomendation", "/recommendation"}:
+            elif command == "/publish_report" and self.reports:
+                if self.group is None:
+                    reply = "Группа сигналов ещё не настроена."
+                else:
+                    requested, terms = parse_arguments(arguments)
+                    symbol = resolve_symbol(requested, await self.collector.symbols())
+                    result = await self.reports.send(self.group, symbol, group=True, override=terms)
+                    reply = (
+                        "Отчёт опубликован."
+                        if result == "sent"
+                        else "Публикация этого снимка уже зарегистрирована."
+                    )
+            elif command in {"/analysis", "/recomendation", "/recommendation"}:
                 await self.recommendation(sender, arguments)
                 return
             elif command == "/deliveries":
                 reply = self.delivery_table()
             else:
                 reply = "Команда неизвестна. Список команд — /help."
-        except ValueError as exc:
+        except (ValueError, ReportRenderError) as exc:
             reply = str(exc)
         except (httpx.HTTPError, KeyError, TypeError):
             reply = "Не удалось получить данные от Collector."
@@ -250,6 +317,9 @@ class Bot:
     async def recommendation(self, chat: int, arguments: str) -> None:
         requested, terms = parse_arguments(arguments)
         symbol = resolve_symbol(requested, await self.collector.symbols())
+        if self.reports:
+            await self.reports.send(chat, symbol, override=terms)
+            return
         report = await fetch_report(
             self.collector, symbol, datetime.now(UTC), terms, self.mcp_health_url
         )

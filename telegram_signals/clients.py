@@ -38,7 +38,13 @@ class Collector:
         return payload["bars"]
 
     async def bars(
-        self, symbol: str, interval: str, now: datetime, *, report: bool = False
+        self,
+        symbol: str,
+        interval: str,
+        now: datetime,
+        *,
+        report: bool = False,
+        include_open: bool = False,
     ) -> list[Bar]:
         response = await self.client.get(
             "/api/analytics/candles",
@@ -79,10 +85,13 @@ class Collector:
         # Finam can revise the newest candle. A later observed bucket is required.
         width = timedelta(seconds=INTERVAL_SECONDS[interval])
         closed = []
-        for bar, stamp in zip(ordered[:-1], times[:-1], strict=True):
-            if stamp + width > now:
+        for index, (bar, stamp) in enumerate(zip(ordered, times, strict=True)):
+            complete = index < len(ordered) - 1 and stamp + width <= now
+            if not complete and not include_open:
                 break
             clean = dict(bar)
+            if include_open:
+                clean["complete"] = complete
             for key in ("open", "high", "low", "close", "volume", "vwap"):
                 value = bar.get(key)
                 clean[key] = None if value is None else float(value)
@@ -176,18 +185,47 @@ class Telegram:
             data={
                 "offset": offset,
                 "timeout": 25,
-                "allowed_updates": '["message"]',
+                "allowed_updates": '["message","callback_query"]',
             },
         )
 
     async def message(self, chat: int, text: str) -> None:
         await self.call("sendMessage", data={"chat_id": chat, "text": text})
 
-    async def photo(self, chat: int, png: bytes, caption: str) -> None:
+    async def photo(
+        self, chat: int, png: bytes, caption: str, *, buttons: list[list[dict]] | None = None
+    ) -> None:
+        data = {"chat_id": chat, "caption": caption}
+        if buttons:
+            data["reply_markup"] = json.dumps({"inline_keyboard": buttons}, ensure_ascii=False)
         await self.call(
             "sendPhoto",
-            data={"chat_id": chat, "caption": caption},
+            data=data,
             files={"photo": ("signal.png", png, "image/png")},
+        )
+
+    async def document(
+        self,
+        chat: int,
+        document: bytes,
+        filename: str,
+        mime: str,
+        caption: str = "",
+        *,
+        buttons: list[list[dict]] | None = None,
+    ) -> None:
+        data = {"chat_id": chat, "caption": caption}
+        if buttons:
+            data["reply_markup"] = json.dumps({"inline_keyboard": buttons}, ensure_ascii=False)
+        await self.call(
+            "sendDocument",
+            data=data,
+            files={"document": (filename, document, mime)},
+        )
+
+    async def acknowledge(self, callback_id: str, message: str = "") -> None:
+        await self.call(
+            "answerCallbackQuery", data={"callback_query_id": callback_id, "text": message}
         )
 
     async def photo_album(self, chat: int, pages: tuple[bytes, bytes], caption: str) -> None:

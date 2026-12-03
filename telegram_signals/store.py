@@ -28,6 +28,24 @@ CREATE TABLE IF NOT EXISTS deliveries (
     status TEXT NOT NULL CHECK (status IN ('pending','sent','failed','uncertain')),
     UNIQUE (rule_id, candle)
 );
+CREATE TABLE IF NOT EXISTS premium_snapshots (
+    sequence INTEGER PRIMARY KEY,
+    report_id TEXT NOT NULL UNIQUE,
+    symbol TEXT NOT NULL,
+    chat_id INTEGER NOT NULL,
+    snapshot TEXT NOT NULL,
+    previous TEXT,
+    options TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_premium_snapshots_symbol
+ON premium_snapshots(symbol, sequence DESC);
+CREATE TABLE IF NOT EXISTS premium_publications (
+    chat_id INTEGER NOT NULL,
+    data_key TEXT NOT NULL,
+    report_id TEXT NOT NULL REFERENCES premium_snapshots(report_id),
+    status TEXT NOT NULL CHECK (status IN ('pending','sent','failed','uncertain')),
+    PRIMARY KEY (chat_id, data_key)
+);
 CREATE TABLE IF NOT EXISTS telegram_cursor (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     next_update INTEGER NOT NULL
@@ -180,4 +198,66 @@ class Store:
                 SET next_update=max(next_update, excluded.next_update)
                 """,
                 (offset,),
+            )
+
+    def previous_analysis(self, symbol: str) -> str | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT snapshot FROM premium_snapshots WHERE symbol=? "
+                "ORDER BY sequence DESC LIMIT 1",
+                (symbol,),
+            ).fetchone()
+        return row["snapshot"] if row else None
+
+    def save_analysis(
+        self,
+        report_id: str,
+        symbol: str,
+        chat_id: int,
+        snapshot: str,
+        previous: str | None,
+        options: str,
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO premium_snapshots (report_id,symbol,chat_id,snapshot,previous,options)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (report_id, symbol, chat_id, snapshot, previous, options),
+            )
+
+    def get_analysis(self, report_id: str, chat_id: int) -> sqlite3.Row | None:
+        with self.connect() as conn:
+            return conn.execute(
+                "SELECT * FROM premium_snapshots WHERE report_id=? AND chat_id=?",
+                (report_id, chat_id),
+            ).fetchone()
+
+    def claim_publication(self, chat_id: int, data_key: str, report_id: str) -> bool:
+        with self.connect() as conn:
+            result = conn.execute(
+                """
+                INSERT INTO premium_publications (chat_id,data_key,report_id,status)
+                VALUES (?, ?, ?, 'pending') ON CONFLICT (chat_id,data_key) DO NOTHING
+                """,
+                (chat_id, data_key, report_id),
+            )
+            return result.rowcount == 1
+
+    def get_publication_status(self, chat_id: int, data_key: str) -> str:
+        with self.connect() as conn:
+            return conn.execute(
+                "SELECT status FROM premium_publications WHERE chat_id=? AND data_key=?",
+                (chat_id, data_key),
+            ).fetchone()["status"]
+
+    def publication_status(self, chat_id: int, data_key: str, status: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                UPDATE premium_publications SET status=?
+                WHERE chat_id=? AND data_key=? AND status='pending'
+                """,
+                (status, chat_id, data_key),
             )

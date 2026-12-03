@@ -1,0 +1,98 @@
+"""Premium report delivery through the existing Telegram update entry point."""
+
+from datetime import timedelta
+from unittest.mock import AsyncMock
+
+import pytest
+
+from telegram_signals import report_service
+from telegram_signals.bot import Bot
+from telegram_signals.clients import TelegramUnavailable
+from telegram_signals.report_config import ReportConfig
+from telegram_signals.report_service import PremiumReports
+from telegram_signals.store import Store
+from telegram_signals.tests.premium_fixtures import NOW, SYMBOL, snapshot
+
+ADMIN, GROUP = 15, -10035
+PNG = b"demo-png"
+PDF = b"demo-pdf"
+
+
+@pytest.fixture
+def worker(monkeypatch, tmp_path):
+    store = Store(tmp_path / "signals.sqlite3")
+    telegram = AsyncMock()
+    collector = AsyncMock()
+    collector.symbols.return_value = {SYMBOL}
+    current = snapshot(NOW, NOW, 1)
+    fetch = AsyncMock(return_value=current)
+    png = AsyncMock(return_value=PNG)
+    pdf = AsyncMock(return_value=PDF)
+    monkeypatch.setattr(report_service, "fetch_premium_snapshot", fetch)
+    monkeypatch.setattr(report_service, "render_png", png)
+    monkeypatch.setattr(report_service, "render_pdf", pdf)
+    config = ReportConfig(chart_url="https://collector.example/chart")
+    reports = PremiumReports(store, collector, telegram, config, None)
+    return Bot(store, collector, telegram, {ADMIN}, GROUP, reports=reports), fetch, png, pdf
+
+
+def command(text):
+    return {
+        "message": {"chat": {"id": ADMIN, "type": "private"}, "from": {"id": ADMIN}, "text": text}
+    }
+
+
+def callback(data, *, actor=ADMIN, chat=ADMIN):
+    return {
+        "callback_query": {
+            "id": "test",
+            "from": {"id": actor},
+            "data": data,
+            "message": {"chat": {"id": chat, "type": "private"}},
+        }
+    }
+
+
+@pytest.mark.asyncio
+async def test_manual_report_and_frozen_pdf(worker):
+    bot, fetch, png, pdf = worker
+    await bot.handle(command("/recomendation SiZ6 2 0,1 1"))
+    photo = bot.telegram.photo.await_args
+    assert photo.args[:2] == (ADMIN, PNG)
+    buttons = photo.kwargs["buttons"]
+    assert buttons[1][0]["url"] == "https://collector.example/chart"
+    pdf_data = buttons[0][1]["callback_data"]
+    await bot.handle(callback(pdf_data, actor=19))
+    await bot.handle(callback(pdf_data, chat=GROUP))
+    pdf.assert_not_awaited()
+
+    fetch.return_value = snapshot(NOW + timedelta(minutes=10), NOW, -1)
+    await bot.handle(callback(pdf_data))
+    fetch.assert_awaited_once()
+    assert png.await_args == pdf.await_args
+    assert bot.telegram.document.await_args.args[:2] == (ADMIN, PDF)
+
+    await bot.handle(callback(buttons[0][0]["callback_data"]))
+    assert fetch.await_count == 2
+    assert png.await_args.args[0].previous_at == NOW
+
+
+@pytest.mark.asyncio
+async def test_group_deduplicates_and_preserves_uncertain_state(worker):
+    bot, _, _, _ = worker
+    reports = bot.reports
+    await bot.handle(command("/publish_report SiZ6"))
+    await bot.handle(command("/publish_report SiZ6"))
+    bot.telegram.photo.assert_awaited_once()
+    assert bot.telegram.photo.await_args.args[0] == GROUP
+
+    assert await reports.send(GROUP, SYMBOL, group=True) == "duplicate"
+    other_group = -10036
+    bot.telegram.photo.side_effect = TelegramUnavailable
+    with pytest.raises(TelegramUnavailable):
+        await reports.send(other_group, SYMBOL, group=True)
+    reopened = PremiumReports(
+        Store(bot.store.path), bot.collector, bot.telegram, reports.config, None
+    )
+    assert await reopened.send(other_group, SYMBOL, group=True) == "uncertain"
+    assert bot.telegram.photo.await_count == 2

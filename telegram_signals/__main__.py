@@ -11,6 +11,8 @@ import httpx
 
 from .bot import Bot
 from .clients import Collector, Telegram
+from .report_config import ReportConfig
+from .report_service import PremiumReports
 from .store import Store
 
 
@@ -47,6 +49,11 @@ async def main() -> None:
     collector_url = configured_url("COLLECTOR_URL")
     mcp_health_url = configured_url("MCP_HEALTH_URL", optional=True)
 
+    try:
+        report_config = ReportConfig.from_env()
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+
     store = Store(Path(os.environ.get("SIGNALS_DB_PATH", "/data/signals.sqlite3")))
     async with (
         httpx.AsyncClient(base_url=collector_url, timeout=12, trust_env=False) as market,
@@ -55,9 +62,10 @@ async def main() -> None:
         ) as telegram,
         asyncio.TaskGroup() as tasks,
     ):
-        bot = Bot(
-            store, Collector(market), Telegram(telegram, token), admins, group, mcp_health_url
-        )
+        collector = Collector(market)
+        client = Telegram(telegram, token)
+        reports = PremiumReports(store, collector, client, report_config, mcp_health_url)
+        bot = Bot(store, collector, client, admins, group, mcp_health_url, reports)
         tasks.create_task(bot.run_admin())
         tasks.create_task(bot.run_signals())
 
