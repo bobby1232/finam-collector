@@ -3,7 +3,7 @@ import {
   type Candle, type CandlePage, type Connection, type Instrument, type MarketStatus, type Timeframe,
 } from "./data";
 import { ChartEngine, barDateTime, STUDY_DEFAULTS } from "./engine";
-import { ChartSettingsStore, type ChartSettings } from "./settings";
+import { ChartSettingsStore, type ChartSettings, type Viewport } from "./settings";
 import { ChartSettingsDialog, ChartToolbar } from "./controls";
 import { display, element, number, text } from "./dom";
 import { download, makeCsv, makePng } from "./workspace-export";
@@ -281,9 +281,8 @@ export class ChartWorkspace {
     void this.marketStatus(selection);
     await this.poll(selection, !cached);
     if (controller.signal.aborted) return;
-    if (this.store.value.viewport === saved && saved && selection.bars.length) {
-      if (saved.from < selection.bars[0].time) await this.goTo(saved.to, saved.from, saved.to);
-      else this.engine.showRange(saved.from, saved.to);
+    if (this.store.value.viewport === saved && saved && selection.bars.length && !selection.interacted) {
+      await this.restoreViewport(selection, saved);
     }
     if (range && !controller.signal.aborted) await this.showQuickRange(range);
     if (controller.signal.aborted) return;
@@ -303,6 +302,23 @@ export class ChartWorkspace {
         this.status.metrics.websocket_reconnect_total++;
         if (Date.now() - selection.lastPoll > 8_000) void this.poll(selection, true);
       }).start(controller.signal);
+  }
+
+  private async restoreViewport(selection: Selection, saved: Viewport): Promise<void> {
+    const last = selection.bars.at(-1)!;
+    const followLatest = saved.followLatest ?? saved.to >= (selection.bars.at(-2) ?? last).time;
+    if (!followLatest && saved.to < selection.bars[0].time) {
+      await this.goTo(saved.to, saved.from, saved.to);
+      return;
+    }
+
+    // Older candles can extend a live view without replacing its latest page.
+    const to = followLatest ? last.time : saved.to;
+    const from = saved.from + (to - saved.to);
+    await this.loadHistoryUntil(selection, from);
+    if (!selection.controller.signal.aborted && !selection.interacted) {
+      this.engine.showRange(from, to);
+    }
   }
 
   private streamCursor(selection: Selection): number | undefined {
@@ -446,6 +462,14 @@ export class ChartWorkspace {
     selection.bars = [];
     this.receive(selection, page);
     this.notice("Перерыв превысил окно восстановления. Открыты последние свечи; более ранние доступны в истории.");
+  }
+
+  private async loadHistoryUntil(selection: Selection, target: number): Promise<void> {
+    for (let page = 0; page < 8 && selection.next !== null && selection.bars[0].time > target; page++) {
+      const next = selection.next;
+      await this.loadOlder(selection);
+      if (selection.controller.signal.aborted || selection.next === next) break;
+    }
   }
 
   private async loadOlder(selection: Selection): Promise<void> {
@@ -651,11 +675,7 @@ export class ChartWorkspace {
     const end = epoch(selection.feedLast?.last_minute) ?? last;
     const earliest = epoch(selection.instrument.earliest_available_candle) ?? selection.bars[0].time;
     const target = relativeStart(range, end, earliest);
-    for (let page = 0; page < 8 && selection.next !== null && selection.bars[0].time > target; page++) {
-      const next = selection.next;
-      await this.loadOlder(selection);
-      if (selection.controller.signal.aborted || selection.next === next) break;
-    }
+    await this.loadHistoryUntil(selection, target);
     if (selection.controller.signal.aborted) return;
     selection.interacted = true;
     this.selectedRange = range;
@@ -843,7 +863,9 @@ export class ChartWorkspace {
     const range = this.engine.visibleRange();
     if (!selection || selection.instrument.symbol !== symbol || selection.interval !== timeframe ||
         !range || range.to <= range.from) return;
-    this.store.update({ viewport: { symbol, timeframe, ...range } });
+    const followFrom = selection.bars.at(-2) ?? selection.bars.at(-1);
+    const followLatest = !selection.historical && followFrom !== undefined && range.to >= followFrom.time;
+    this.store.update({ viewport: { symbol, timeframe, ...range, followLatest } });
   }
 
   private updateOlder(): void {
