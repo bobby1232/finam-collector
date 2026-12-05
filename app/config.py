@@ -125,7 +125,7 @@ def parse_market_symbols(raw: str, setting: str) -> tuple[str, ...]:
 
 ORDERBOOK_SYMBOLS = parse_market_symbols(os.getenv("ORDERBOOK_SYMBOLS", ""), "ORDERBOOK_SYMBOLS")
 ORDERBOOK_POLL_SECONDS = max(1, int(os.getenv("ORDERBOOK_POLL_SECONDS", "10")))
-ORDERBOOK_RETENTION_DAYS = max(1, int(os.getenv("ORDERBOOK_RETENTION_DAYS", "30")))
+ORDERBOOK_RETENTION_DAYS = max(1, int(os.getenv("ORDERBOOK_RETENTION_DAYS", "365")))
 
 (SI_CURRENT_CONTRACT,) = parse_market_symbols(
     os.getenv("SI_CURRENT_CONTRACT", "SiZ6@RTSX"), "SI_CURRENT_CONTRACT"

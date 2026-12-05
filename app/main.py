@@ -31,6 +31,7 @@ from .chart_api import router as chart_router
 from .db import Database, INTERVALS
 from .finam import FinamClient
 from .market_data import collect_open_interest, collect_trades
+from .flow_history import flow_loop
 from .market_api import router as market_router
 from .moex import MOSCOW, MoexClient
 from .orderbook import collect_orderbooks
@@ -452,6 +453,10 @@ async def lifespan(app: FastAPI):
         tasks.append(
             asyncio.create_task(collect_orderbooks(db, finam, state["orderbook"]["instruments"]))
         )
+    if os.getenv("FLOW_HISTORY_ENABLED", "true").lower() in {"true", "1"}:
+        flow_symbols = tuple(dict.fromkeys((*MARKET_DATA_SYMBOLS, *ORDERBOOK_SYMBOLS)))
+        if flow_symbols:
+            tasks.append(asyncio.create_task(flow_loop(db, flow_symbols)))
     if MARKET_DATA_SYMBOLS:
         market_data = state["market_data"]
         tasks.extend(
