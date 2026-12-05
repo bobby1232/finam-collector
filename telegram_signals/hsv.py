@@ -83,9 +83,17 @@ def outcome(profile, bars, as_of):
         if not (math.isfinite(high) and math.isfinite(low) and high >= low):
             return None
         if profile["side"] == "LONG":
-            hit1, hit2, hit_stop = high >= profile["tp1"], high >= profile["tp2"], low <= profile["stop"]
+            hit1, hit2, hit_stop = (
+                high >= profile["tp1"],
+                high >= profile["tp2"],
+                low <= profile["stop"],
+            )
         else:
-            hit1, hit2, hit_stop = low <= profile["tp1"], low <= profile["tp2"], high >= profile["stop"]
+            hit1, hit2, hit_stop = (
+                low <= profile["tp1"],
+                low <= profile["tp2"],
+                high >= profile["stop"],
+            )
         if hit_stop and (hit2 or (hit1 and tp1 is None)):
             return None
         if hit_stop:
