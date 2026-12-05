@@ -17,7 +17,12 @@ def fingerprint(snapshot, report):
         return None
     price = snapshot.price
     atr = snapshot.indicators.get("15m", {}).get("atr14")
-    if not price or not atr or atr <= 0:
+    if not price or not atr or atr <= 0 or report.side not in {"LONG", "SHORT"}:
+        return None
+    trade = report.trade
+    if report.side == "LONG" and not trade.stop < price < trade.target1 < trade.target2:
+        return None
+    if report.side == "SHORT" and not trade.target2 < trade.target1 < price < trade.stop:
         return None
     features = {}
     for frame in ("5m", "15m", "1h"):
@@ -109,6 +114,12 @@ def outcome(profile, bars, as_of):
 
 def summarize(matches):
     count = len(matches)
+    distribution = {
+        "TP2": sum(m["tp2"] is not None for m in matches),
+        "TP1 only": sum(m["tp1"] is not None and m["tp2"] is None for m in matches),
+        "SL": sum(m["sl"] is not None for m in matches),
+        "Timeout": sum(m["tp1"] is None and m["sl"] is None for m in matches),
+    }
     rows = []
     for horizon in HORIZONS:
         row = {"minutes": horizon}
@@ -123,5 +134,6 @@ def summarize(matches):
         "count": count,
         "similarity": round(100 * median(m["similarity"] for m in matches), 1) if count else None,
         "horizons": rows,
+        "distribution": distribution,
         "matches": matches[:5],
     }

@@ -1,5 +1,6 @@
 """Build and deliver Premium V4 reports using the existing worker and SQLite database."""
 
+import asyncio
 import json
 import re
 from dataclasses import asdict, replace
@@ -7,10 +8,13 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+import httpx
 from playwright.async_api import Error as BrowserError
 
+from finam_mcp.analytics import parse_timestamp
+
 from .clients import Collector, Telegram, TelegramRejected, TelegramUnavailable
-from .hsv import fingerprint, similarity, summarize
+from .hsv import HORIZONS, fingerprint, outcome, similarity, summarize
 from .recommendation import TradeTerms
 from .report_config import ReportConfig
 from .reports.market import build_report, fetch_premium_snapshot
@@ -73,11 +77,42 @@ class PremiumReports:
             score = similarity(current, historical)
             if score is not None and score >= 0.8:
                 candidates.append((score, historical))
-        # No verified historical minute-path API is wired into this release.
-        # Do not publish rates until the replay adapter supplies complete paths.
-        matches = []
+        # Select non-overlapping observation windows without looking at outcomes.
+        selected = []
+        windows = []
+        for score, historical in sorted(candidates, key=lambda item: (-item[0], item[1]["time"])):
+            start = parse_timestamp(historical["time"]).replace(second=0, microsecond=0)
+            start += timedelta(minutes=1)
+            end = start + timedelta(minutes=HORIZONS[-1])
+            if end > snapshot.generated_at:
+                continue
+            if any(start < other_end and end > other_start for other_start, other_end in windows):
+                continue
+            windows.append((start, end))
+            selected.append((score, historical, start, end))
+            if len(selected) == 100:
+                break
+
+        semaphore = asyncio.Semaphore(4)
+
+        async def evaluate(item):
+            score, historical, start, end = item
+            async with semaphore:
+                try:
+                    bars = await self.collector.historical_minutes(snapshot.symbol, start, end)
+                    result = outcome(historical, bars, snapshot.generated_at)
+                except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError):
+                    return None
+            if result is None:
+                return None
+            return {**result, "similarity": score, "time": historical["time"]}
+
+        results = await asyncio.gather(*(evaluate(item) for item in selected))
+        matches = [item for item in results if item is not None]
         result = summarize(matches)
         result["candidates"] = len(candidates)
+        result["selected"] = len(selected)
+        result["excluded"] = len(selected) - len(matches)
         return result
 
     def buttons(self, report_id: str) -> list[list[dict]]:
@@ -167,8 +202,10 @@ class PremiumReports:
         if rule and report.freshness != "Свежие":
             return "skipped"
         try:
-            options["historical_validation"] = await self.validate_history(snapshot, report)
-        except (ValueError, KeyError, TypeError, OSError):
+            options["historical_validation"] = await asyncio.wait_for(
+                self.validate_history(snapshot, report), timeout=12
+            )
+        except (ValueError, KeyError, TypeError, OSError, TimeoutError):
             options["historical_validation"] = {
                 "status": "CALCULATION_ERROR",
                 "source": "HSV недоступен",
