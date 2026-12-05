@@ -13,6 +13,9 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
+COPY finam_mcp/__init__.py finam_mcp/analytics.py finam_mcp/market.py ./finam_mcp/
+COPY telegram_signals/*.py ./telegram_signals/
+COPY telegram_signals/reports/*.py ./telegram_signals/reports/
 COPY --from=chart-build /build/app/static/chart ./app/static/chart
 
 ARG VCS_REF=unknown

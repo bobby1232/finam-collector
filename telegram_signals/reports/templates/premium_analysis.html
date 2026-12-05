@@ -137,7 +137,8 @@
     {% if hsv.count is defined %}
     <p>Период поиска: 90 дней · Кандидатов: {{ hsv.candidates }} · Валидных: {{ hsv.count }}</p>
     {% endif %}
-    {% if hsv.status == 'VALIDATED' %}
+    {% if hsv.coverage is defined %}<p>Обработано дней: {{ hsv.coverage.days }} · {{ hsv.coverage.first_day }} — {{ hsv.coverage.last_day }}</p>{% endif %}
+    {% if hsv.status in ['VALIDATED', 'APPROXIMATE_RECONSTRUCTION'] %}
     <p>Медианное сходство: {{ hsv.similarity|amount }}%</p>
     <h3>Historical Outcome by Time Horizon</h3>
     <svg class="chart" viewBox="0 0 640 230" role="img" aria-label="Историческое достижение целей">
@@ -151,6 +152,23 @@
       {% for row in hsv.horizons %}<text class="axis" x="{{ 45+loop.index0*113 }}" y="215" text-anchor="middle">{{ row.minutes }}m</text>{% endfor %}
     </svg>
     <p>TP1 · зелёный / TP2 · голубой / SL до TP1 · красный</p>
+    <h3>Historical Outcome Distribution · 10h</h3>
+    <svg class="chart" viewBox="0 0 640 45" role="img" aria-label="Распределение исходов">
+      {% set ns = namespace(x=0) %}
+      {% for key, color in [('TP2','#15803d'),('TP1 only','#4ade80'),('SL','#f87171'),('Timeout','#64748b')] %}
+      {% set w = 640*hsv.distribution[key]/hsv.count %}
+      <rect x="{{ ns.x }}" y="8" width="{{ w }}" height="25" fill="{{ color }}"/>
+      {% set ns.x = ns.x+w %}
+      {% endfor %}
+    </svg>
+    <p>{% for key, n in hsv.distribution.items() %}{{ key }}: {{ n }} ({{ (100*n/hsv.count)|amount(1) }}%) · {% endfor %}</p>
+    <h3>TOP-5 Historical Matches</h3>
+    <table class="metrics">
+      <thead><tr><th>UTC</th><th>Сходство</th><th>Исход</th></tr></thead>
+      <tbody>{% for m in hsv.matches %}
+      <tr><td>{{ m.time }}</td><td>{{ (100*m.similarity)|amount(1) }}%</td><td>{% if m.tp2 is not none %}TP2{% elif m.tp1 is not none %}TP1{% elif m.sl is not none %}SL{% else %}Timeout{% endif %}</td></tr>
+      {% endfor %}</tbody>
+    </table>
     {% else %}<p class="empty">Недостаточно подтверждённых исторических наблюдений. Частоты не публикуются.</p>{% endif %}
     <small>Исторические исходы не являются вероятностью будущей сделки. Не Real P&amp;L.</small>
   </section>
