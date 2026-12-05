@@ -129,6 +129,33 @@
     {% else %}<p class="empty">{{ report.summary }}</p>{% endif %}
   </section>
 
+  {% if report.historical_validation %}
+  {% set hsv = report.historical_validation %}
+  <section class="panel" aria-label="Historical Signal Validation">
+    {{ section_title('bars', 'HSV', 'Historical Signal Validation') }}
+    <p>{{ hsv.status }} · {{ hsv.source }}</p>
+    {% if hsv.count is defined %}
+    <p>Период поиска: 90 дней · Кандидатов: {{ hsv.candidates }} · Валидных: {{ hsv.count }}</p>
+    {% endif %}
+    {% if hsv.status == 'VALIDATED' %}
+    <p>Медианное сходство: {{ hsv.similarity|amount }}%</p>
+    <h3>Historical Outcome by Time Horizon</h3>
+    <svg class="chart" viewBox="0 0 640 230" role="img" aria-label="Историческое достижение целей">
+      {% for tick in [0,25,50,75,100] %}
+      <line class="grid" x1="45" x2="610" y1="{{ 190-tick*1.6 }}" y2="{{ 190-tick*1.6 }}"/>
+      <text class="axis" x="35" y="{{ 194-tick*1.6 }}" text-anchor="end">{{ tick }}%</text>
+      {% endfor %}
+      {% for key, color in [('tp1','#4ade80'),('tp2','#60a5fa'),('sl','#f87171')] %}
+      <polyline fill="none" stroke="{{ color }}" stroke-width="3" points="{% for row in hsv.horizons %}{{ 45+loop.index0*113 }},{{ 190-row[key]*1.6 }} {% endfor %}"/>
+      {% endfor %}
+      {% for row in hsv.horizons %}<text class="axis" x="{{ 45+loop.index0*113 }}" y="215" text-anchor="middle">{{ row.minutes }}m</text>{% endfor %}
+    </svg>
+    <p>TP1 · зелёный / TP2 · голубой / SL до TP1 · красный</p>
+    {% else %}<p class="empty">Недостаточно подтверждённых исторических наблюдений. Частоты не публикуются.</p>{% endif %}
+    <small>Исторические исходы не являются вероятностью будущей сделки. Не Real P&amp;L.</small>
+  </section>
+  {% endif %}
+
   <section class="panel" aria-label="Итог">
     {{ section_title('check', '5', 'Итог') }}
     <div class="split verdict">

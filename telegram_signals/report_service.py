@@ -3,13 +3,14 @@
 import json
 import re
 from dataclasses import asdict, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from playwright.async_api import Error as BrowserError
 
 from .clients import Collector, Telegram, TelegramRejected, TelegramUnavailable
+from .hsv import fingerprint, similarity, summarize
 from .recommendation import TradeTerms
 from .report_config import ReportConfig
 from .reports.market import build_report, fetch_premium_snapshot
@@ -44,7 +45,40 @@ class PremiumReports:
                 snapshot, previous, PremiumTerms(**options["terms"]), **options["analysis"]
             ),
             report_id=report_id,
+            historical_validation=options.get("historical_validation"),
         )
+
+    async def validate_history(self, snapshot, report):
+        current = fingerprint(snapshot, report)
+        if current is None:
+            return {"status": "DATA_UNAVAILABLE", "source": "Нет сопоставимого сценария"}
+        candidates = []
+        seen = set()
+        for row in self.store.historical_analyses(snapshot.symbol):
+            old = PremiumSnapshot.from_json(row["snapshot"])
+            if (
+                not snapshot.generated_at - timedelta(days=90)
+                <= old.generated_at
+                < snapshot.generated_at
+            ):
+                continue
+            if old.data_id in seen:
+                continue
+            seen.add(old.data_id)
+            options = json.loads(row["options"])
+            previous = PremiumSnapshot.from_json(row["previous"]) if row["previous"] else None
+            historical = fingerprint(old, self.report(old, previous, options, "historical"))
+            if historical is None:
+                continue
+            score = similarity(current, historical)
+            if score is not None and score >= 0.8:
+                candidates.append((score, historical))
+        # No verified historical minute-path API is wired into this release.
+        # Do not publish rates until the replay adapter supplies complete paths.
+        matches = []
+        result = summarize(matches)
+        result["candidates"] = len(candidates)
+        return result
 
     def buttons(self, report_id: str) -> list[list[dict]]:
         config = self.config
@@ -132,6 +166,14 @@ class PremiumReports:
         report = self.report(snapshot, previous, options, report_id)
         if rule and report.freshness != "Свежие":
             return "skipped"
+        try:
+            options["historical_validation"] = await self.validate_history(snapshot, report)
+        except (ValueError, KeyError, TypeError, OSError):
+            options["historical_validation"] = {
+                "status": "CALCULATION_ERROR",
+                "source": "HSV недоступен",
+            }
+        report = replace(report, historical_validation=options["historical_validation"])
         content = await self.render(report, options, config.format)
         self.store.save_analysis(
             report_id,

@@ -1,0 +1,3 @@
+# HSV archive MVP
+
+This research-only first stage compares archived Premium V4.1 observations with identical symbol, direction, status and methodology. It uses bounded feature distances and a 0.8 cutoff; at least 30 valid paths are required. The initial implementation is deliberately fail-closed: ordinary snapshots do not contain 1m paths and the historical path adapter is not yet connected, so the report currently displays insufficient evidence rather than a fabricated chart. PostgreSQL minute replay, full feature weighting, independent outcome persistence, complete cohort and chart acceptance are follow-up work. No changes to trading, MCP, or live settings. Existing PNG/PDF share persisted HSV options.

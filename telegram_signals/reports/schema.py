@@ -190,3 +190,4 @@ class PremiumReport:
     asset_unit: str
     last_candle_at: datetime | None
     reference_label: str
+    historical_validation: dict | None = None
