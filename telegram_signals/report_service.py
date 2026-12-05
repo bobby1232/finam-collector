@@ -88,9 +88,7 @@ class PremiumReports:
         ):
             start = parse_timestamp(historical["time"])
             end = start + timedelta(minutes=HORIZONS[-1] + 1)
-            if result is None or any(
-                start < right and end > left for left, right in windows
-            ):
+            if result is None or any(start < right and end > left for left, right in windows):
                 continue
             windows.append((start, end))
             matches.append({**result, "similarity": score, "time": historical["time"]})
