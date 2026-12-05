@@ -37,6 +37,36 @@ class Collector:
             raise ValueError("Unexpected candle series")
         return payload["bars"]
 
+    async def historical_minutes(
+        self, symbol: str, start: datetime, end: datetime
+    ) -> list[Bar]:
+        """Read a bounded interval without triggering chart downsampling."""
+        if not timedelta(0) < end - start <= timedelta(days=6):
+            raise ValueError("Invalid historical minute window")
+        response = await self.client.get(
+            "/api/candles",
+            params={
+                "symbol": symbol,
+                "timeframe": "TIME_FRAME_M1",
+                "interval": "1m",
+                "start": start.isoformat(),
+                "end": (end - timedelta(microseconds=1)).isoformat(),
+                "max_points": 10000,
+            },
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if (
+            payload["symbol"] != symbol
+            or payload["interval"] != "1m"
+            or payload["timeframe"] != "TIME_FRAME_M1"
+        ):
+            raise ValueError("Unexpected historical candle series")
+        bars = payload["bars"]
+        if any(not start <= parse_timestamp(bar["timestamp"]) < end for bar in bars):
+            raise ValueError("Historical candle outside requested window")
+        return bars
+
     async def bars(
         self,
         symbol: str,
