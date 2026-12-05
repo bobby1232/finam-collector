@@ -17,7 +17,7 @@ export const STUDIES = {
 } as const;
 
 export type ChartType = keyof typeof TYPES;
-export type Viewport = { symbol: string; timeframe: Timeframe; from: number; to: number };
+export type Viewport = { symbol: string; timeframe: Timeframe; from: number; to: number; followLatest?: boolean };
 export type ChartSettings = Partial<EngineSettings> & {
   symbol: string;
   timeframe: Timeframe;
@@ -84,10 +84,11 @@ function validate(raw: unknown): ChartSettings {
     }
   }
   if (input.viewport && typeof input.viewport === "object") {
-    const { symbol, timeframe, from, to } = input.viewport as Viewport;
+    const { symbol, timeframe, from, to, followLatest } = input.viewport as Viewport;
     if (symbol === settings.symbol && timeframe === settings.timeframe &&
         Number.isSafeInteger(from) && Number.isSafeInteger(to) && to > from) {
       settings.viewport = { symbol, timeframe, from, to };
+      if (typeof followLatest === "boolean") settings.viewport.followLatest = followLatest;
     }
   }
   return settings;

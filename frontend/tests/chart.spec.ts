@@ -127,6 +127,55 @@ test("falls back to fetching recent bars when WebSocket is unavailable", async (
   expect(api.requests.some(url => url.searchParams.has("since"))).toBe(true);
 });
 
+for (const followLatest of [undefined, true]) {
+  test(`restores a wide live viewport and streams candles (${followLatest ? "saved follow mode" : "legacy settings"})`, async ({ page }) => {
+    const market = await fixture(page, { stream: true, currentCandle: true });
+    const point = (index: number) => bar(index, "15m");
+    const end = followLatest ? 50 : 274;
+    await page.addInitScript(viewport => {
+      localStorage.setItem("finam.chart.v2", JSON.stringify({ viewport }));
+    }, { symbol: "SI@CONT", timeframe: "15m", from: point(end - 249).time, to: point(end).time, followLatest });
+
+    await page.goto("/chart");
+    await expect(page.locator("#connection")).toHaveAttribute("data-state", "connected");
+    await expect(page.locator("#status")).toHaveText("Данные получены");
+    await expect(page.locator("#source")).toContainText("275 свечей");
+    expect(market.requests.some(url => url.searchParams.has("before"))).toBe(true);
+    expect(market.requests.some(url => url.searchParams.has("around"))).toBe(false);
+
+    market.stream([{ ...point(274), close: 97234, high: 97300, complete: false }]);
+    await expect(page.locator("#close")).toHaveText(/97\s*234/);
+    market.stream([{ ...point(275), close: 97456, high: 97500, complete: false }]);
+    await expect(page.locator("#source")).toContainText("276 свечей");
+    await expect(page.locator("#close")).toHaveText(/97\s*456/);
+  });
+}
+
+test("keeps a saved archive viewport until returning to the latest candle", async ({ page }) => {
+  const market = await fixture(page, { stream: true });
+  const history = Array.from({ length: 10 }, (_, index) => bar(index, "15m"));
+  await page.addInitScript(viewport => {
+    localStorage.setItem("finam.chart.v2", JSON.stringify({ viewport }));
+  }, { symbol: "SI@CONT", timeframe: "15m", from: history[0].time, to: history[9].time, followLatest: false });
+  await page.route("**/api/chart/candles?*", route => {
+    if (!new URL(route.request().url()).searchParams.has("around")) return route.fallback();
+    return route.fulfill({ json: { bars: history, next_before: null, server_time: bar(274, "15m").time } });
+  });
+
+  await page.goto("/chart");
+  await expect(page.locator("#connection")).toHaveAttribute("data-state", "connected");
+  await expect(page.locator("#status")).toHaveText("Архивный диапазон");
+  market.stream([bar(275, "15m")]);
+  await expect(page.locator("#source")).toContainText("10 свечей");
+  await page.getByRole("button", { name: "К последней →" }).click();
+  await expect(page.locator("#status")).toHaveText("Данные получены");
+  market.stream([bar(275, "15m")]);
+  await expect(page.locator("#source")).toContainText("201 свечей");
+  await expect.poll(() => page.evaluate(() =>
+    JSON.parse(localStorage.getItem("finam.chart.v2")!).viewport.followLatest,
+  )).toBe(true);
+});
+
 test("persists light theme and RSI and exports PNG and visible OHLCV", async ({ page }) => {
   await fixture(page, { stream: true });
   await page.goto("/chart");
