@@ -261,11 +261,3 @@ class Store:
                 """,
                 (status, chat_id, data_key),
             )
-
-    def historical_analyses(self, symbol: str, limit: int = 500) -> list[sqlite3.Row]:
-        with self.connect() as conn:
-            return conn.execute(
-                "SELECT snapshot, previous, options FROM premium_snapshots WHERE symbol=? "
-                "ORDER BY sequence DESC LIMIT ?",
-                (symbol, limit),
-            ).fetchall()

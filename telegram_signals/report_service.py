@@ -1,5 +1,6 @@
 """Build and deliver Premium V4 reports using the existing worker and SQLite database."""
 
+import asyncio
 import json
 import re
 from dataclasses import asdict, replace
@@ -7,10 +8,13 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+import httpx
 from playwright.async_api import Error as BrowserError
 
+from finam_mcp.analytics import parse_timestamp
+
 from .clients import Collector, Telegram, TelegramRejected, TelegramUnavailable
-from .hsv import fingerprint, similarity, summarize
+from .hsv import HORIZONS, VERSION, fingerprint, similarity, summarize
 from .recommendation import TradeTerms
 from .report_config import ReportConfig
 from .reports.market import build_report, fetch_premium_snapshot
@@ -52,32 +56,51 @@ class PremiumReports:
         current = fingerprint(snapshot, report)
         if current is None:
             return {"status": "DATA_UNAVAILABLE", "source": "Нет сопоставимого сценария"}
+        response = await self.collector.client.get(
+            "/api/hsv/candidates",
+            params={
+                "symbol": snapshot.symbol,
+                "side": current["side"],
+                "status": current["status"],
+                "as_of": snapshot.generated_at.isoformat(),
+            },
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if payload["version"] != VERSION:
+            raise ValueError("Incompatible HSV replay version")
         candidates = []
-        seen = set()
-        for row in self.store.historical_analyses(snapshot.symbol):
-            old = PremiumSnapshot.from_json(row["snapshot"])
-            if (
-                not snapshot.generated_at - timedelta(days=90)
-                <= old.generated_at
-                < snapshot.generated_at
-            ):
+        for row in payload["rows"]:
+            historical = row["profile"]
+            at = parse_timestamp(historical["time"])
+            end = parse_timestamp(row["outcome_available_at"])
+            if not snapshot.generated_at - timedelta(days=90) <= at < snapshot.generated_at:
                 continue
-            if old.data_id in seen:
-                continue
-            seen.add(old.data_id)
-            options = json.loads(row["options"])
-            previous = PremiumSnapshot.from_json(row["previous"]) if row["previous"] else None
-            historical = fingerprint(old, self.report(old, previous, options, "historical"))
-            if historical is None:
+            if end > snapshot.generated_at:
                 continue
             score = similarity(current, historical)
             if score is not None and score >= 0.8:
-                candidates.append((score, historical))
-        # No verified historical minute-path API is wired into this release.
-        # Do not publish rates until the replay adapter supplies complete paths.
+                candidates.append((score, historical, row["outcome"]))
         matches = []
+        windows = []
+        for score, historical, result in sorted(
+            candidates, key=lambda item: (-item[0], item[1]["time"])
+        ):
+            start = parse_timestamp(historical["time"])
+            end = start + timedelta(minutes=HORIZONS[-1] + 1)
+            if result is None or any(
+                start < right and end > left for left, right in windows
+            ):
+                continue
+            windows.append((start, end))
+            matches.append({**result, "similarity": score, "time": historical["time"]})
+            if len(matches) >= 500:
+                break
         result = summarize(matches)
         result["candidates"] = len(candidates)
+        result["coverage"] = payload["coverage"]
+        if result["status"] == "VALIDATED":
+            result["status"] = "APPROXIMATE_RECONSTRUCTION"
         return result
 
     def buttons(self, report_id: str) -> list[list[dict]]:
@@ -167,8 +190,10 @@ class PremiumReports:
         if rule and report.freshness != "Свежие":
             return "skipped"
         try:
-            options["historical_validation"] = await self.validate_history(snapshot, report)
-        except (ValueError, KeyError, TypeError, OSError):
+            options["historical_validation"] = await asyncio.wait_for(
+                self.validate_history(snapshot, report), timeout=12
+            )
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError, TimeoutError):
             options["historical_validation"] = {
                 "status": "CALCULATION_ERROR",
                 "source": "HSV недоступен",

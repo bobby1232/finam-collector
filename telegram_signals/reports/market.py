@@ -10,7 +10,7 @@ from urllib.parse import quote
 from finam_mcp.analytics import INTERVAL_SECONDS, parse_timestamp
 from finam_mcp.market import full_bucket
 
-from ..card import number
+from ..formatting import number
 from ..clients import Collector
 from ..recommendation import (
     SI,
