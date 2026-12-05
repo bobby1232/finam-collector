@@ -56,7 +56,11 @@ class PremiumReports:
         seen = set()
         for row in self.store.historical_analyses(snapshot.symbol):
             old = PremiumSnapshot.from_json(row["snapshot"])
-            if not snapshot.generated_at - timedelta(days=90) <= old.generated_at < snapshot.generated_at:
+            if (
+                not snapshot.generated_at - timedelta(days=90)
+                <= old.generated_at
+                < snapshot.generated_at
+            ):
                 continue
             if old.data_id in seen:
                 continue
@@ -165,7 +169,10 @@ class PremiumReports:
         try:
             options["historical_validation"] = await self.validate_history(snapshot, report)
         except (ValueError, KeyError, TypeError, OSError):
-            options["historical_validation"] = {"status": "CALCULATION_ERROR", "source": "HSV недоступен"}
+            options["historical_validation"] = {
+                "status": "CALCULATION_ERROR",
+                "source": "HSV недоступен",
+            }
         report = replace(report, historical_validation=options["historical_validation"])
         content = await self.render(report, options, config.format)
         self.store.save_analysis(

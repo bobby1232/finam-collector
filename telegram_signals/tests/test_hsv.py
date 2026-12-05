@@ -5,7 +5,9 @@ from telegram_signals.hsv import outcome, similarity, summarize
 
 def test_similarity_requires_same_status():
     features = {str(i): 1.0 for i in range(10)}
-    profile = dict(symbol="SiZ6@RTSX", status="WAIT", side="LONG", methodology="v4", features=features)
+    profile = dict(
+        symbol="SiZ6@RTSX", status="WAIT", side="LONG", methodology="v4", features=features
+    )
     assert similarity(profile, profile) == 1
     assert similarity(profile, {**profile, "status": "ENTRY CONFIRMED"}) is None
 
