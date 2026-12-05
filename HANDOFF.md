@@ -5,6 +5,10 @@
 
 ## Активные задачи
 
+### Market Data Quality & Retention
+
+- Ветка ai/market-quality-retention: default стакана 365 дней, read-only фактическое покрытие и объём таблиц, минутная витрина market_quality с checkpoint. ENV production не изменён. UI, сверка пропусков и HSV integration остаются открытыми.
+
 ### HSV — PostgreSQL replay
 
 - Ветка `ai/hsv-postgres-replay` заменяет архивный источник. PR #20 не нужен.

@@ -5,8 +5,12 @@ from typing import Literal
 import httpx
 from fastapi import APIRouter, HTTPException, Query
 
-from .config import DATABASE_URL, INSTRUMENTS, MARKET_DATA_SYMBOLS, ORDERBOOK_SYMBOLS
+from .config import (
+    DATABASE_URL, INSTRUMENTS, MARKET_DATA_SYMBOLS, ORDERBOOK_SYMBOLS,
+    ORDERBOOK_RETENTION_DAYS,
+)
 from .db import Database
+from .flow_history import coverage
 from .moex import MOSCOW, MoexClient
 
 router = APIRouter(prefix="/api/market", tags=["market data"])
@@ -154,3 +158,19 @@ async def history(
         if kind == "trades":
             next_cursor["after_trade_id"] = last["trade_id"]
     return {"symbol": symbol, "rows": rows[:limit], "next": next_cursor}
+
+
+@router.get("/quality")
+async def market_quality(
+    symbol: str = Query(max_length=32, pattern=r"^[A-Za-z0-9.]+@[A-Za-z0-9]+$"),
+    days: int = Query(90, ge=1, le=366),
+):
+    end = datetime.now(UTC)
+    start = end - timedelta(days=days)
+    data = await asyncio.to_thread(coverage, Database(DATABASE_URL), symbol, start, end)
+    return {
+        "symbol": symbol, "start": start, "end": end,
+        "orderbook_retention_days": ORDERBOOK_RETENTION_DAYS,
+        "basis": "Observed UTC minutes; absence is not proof of missing exchange trades",
+        "series": data,
+    }
