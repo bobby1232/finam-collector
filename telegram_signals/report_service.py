@@ -83,20 +83,26 @@ class PremiumReports:
                 candidates.append((score, historical, row["outcome"]))
         matches = []
         windows = []
+        excluded = 0
         for score, historical, result in sorted(
             candidates, key=lambda item: (-item[0], item[1]["time"])
         ):
             start = parse_timestamp(historical["time"])
             end = start + timedelta(minutes=HORIZONS[-1] + 1)
-            if result is None or any(start < right and end > left for left, right in windows):
+            if any(start < right and end > left for left, right in windows):
                 continue
             windows.append((start, end))
+            if result is None:
+                excluded += 1
+                continue
             matches.append({**result, "similarity": score, "time": historical["time"]})
-            if len(matches) >= 500:
+            if len(windows) >= 500:
                 break
         result = summarize(matches)
         result["candidates"] = len(candidates)
         result["coverage"] = payload["coverage"]
+        result["selected"] = len(windows)
+        result["excluded"] = excluded
         if result["status"] == "VALIDATED":
             result["status"] = "APPROXIMATE_RECONSTRUCTION"
         return result

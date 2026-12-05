@@ -140,7 +140,12 @@
     {% if hsv.coverage is defined %}<p>Обработано дней: {{ hsv.coverage.days }} · {{ hsv.coverage.first_day }} — {{ hsv.coverage.last_day }}</p>{% endif %}
     {% if hsv.status in ['VALIDATED', 'APPROXIMATE_RECONSTRUCTION'] %}
     <p>Медианное сходство: {{ hsv.similarity|amount }}%</p>
+    {% if hsv.selected is defined %}<p>Отобрано без учёта исхода: {{ hsv.selected }} · Исключено по качеству: {{ hsv.excluded }}</p>{% endif %}
     <h3>Historical Outcome by Time Horizon</h3>
+    {% if hsv.horizons[-1].tp1_ci is defined %}
+    <p>95% интервал Уилсона (приближённый, без поправки на зависимость наблюдений), 10ч:</p>
+    <p>TP1 {{ hsv.horizons[-1].tp1_ci[0]|amount(1) }}–{{ hsv.horizons[-1].tp1_ci[1]|amount(1) }}% · TP2 {{ hsv.horizons[-1].tp2_ci[0]|amount(1) }}–{{ hsv.horizons[-1].tp2_ci[1]|amount(1) }}% · SL {{ hsv.horizons[-1].sl_ci[0]|amount(1) }}–{{ hsv.horizons[-1].sl_ci[1]|amount(1) }}%</p>
+    {% endif %}
     <svg class="chart" viewBox="0 0 640 230" role="img" aria-label="Историческое достижение целей">
       {% for tick in [0,25,50,75,100] %}
       <line class="grid" x1="45" x2="610" y1="{{ 190-tick*1.6 }}" y2="{{ 190-tick*1.6 }}"/>

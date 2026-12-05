@@ -7,7 +7,7 @@ from statistics import median
 from finam_mcp.analytics import parse_timestamp
 
 HORIZONS = (15, 30, 60, 180, 300, 600)
-VERSION = "hsv-replay-v1"
+VERSION = "hsv-replay-v2"
 
 
 def fingerprint(snapshot, report):
@@ -66,7 +66,9 @@ def similarity(left, right):
 def outcome(profile, bars, as_of):
     """Observe barriers after the report; reject incomplete or ambiguous minute paths."""
     start = parse_timestamp(profile["time"])
-    first = start.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    first = start.replace(second=0, microsecond=0)
+    if first < start:
+        first += timedelta(minutes=1)
     end = first + timedelta(minutes=HORIZONS[-1])
     if end > as_of:
         return None
@@ -112,6 +114,17 @@ def outcome(profile, bars, as_of):
     return {"tp1": tp1, "tp2": tp2, "sl": stop if tp1 is None else None}
 
 
+def wilson_interval(hits, count):
+    if not count:
+        return None
+    p = hits / count
+    z = 1.96
+    denominator = 1 + z * z / count
+    center = (p + z * z / (2 * count)) / denominator
+    half = z * math.sqrt(p * (1 - p) / count + z * z / (4 * count**2)) / denominator
+    return [round(100 * max(0, center - half), 1), round(100 * min(1, center + half), 1)]
+
+
 def summarize(matches):
     count = len(matches)
     distribution = {
@@ -126,6 +139,8 @@ def summarize(matches):
         for key in ("tp1", "tp2", "sl"):
             hits = sum(item[key] is not None and item[key] <= horizon for item in matches)
             row[key] = round(100 * hits / count, 1) if count else None
+            row[f"{key}_hits"] = hits
+            row[f"{key}_ci"] = wilson_interval(hits, count)
         rows.append(row)
     return {
         "status": "VALIDATED" if count >= 30 else "INSUFFICIENT_SAMPLE",

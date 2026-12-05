@@ -143,7 +143,7 @@ def replay_day(symbol, day, frames, minutes, as_of):
         last_key = key
         if now < start:
             continue
-        first = now + timedelta(minutes=1)
+        first = now
         end = first + timedelta(minutes=HORIZONS[-1])
         left = bisect_left(minute_times, first)
         right = bisect_left(minute_times, end)
