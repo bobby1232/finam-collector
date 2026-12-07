@@ -227,7 +227,8 @@ class PremiumReports:
         def failure(reason, status="DATA_UNAVAILABLE", http_status=None, error_class=None):
             elapsed = round((monotonic() - started) * 1000)
             LOG.warning(
-                "HMS report reason=%s symbol=%s research_id=%s http_status=%s class=%s elapsed_ms=%s",
+                "HMS report reason=%s symbol=%s research_id=%s "
+                "http_status=%s class=%s elapsed_ms=%s",
                 reason,
                 snapshot.symbol,
                 research_id,
