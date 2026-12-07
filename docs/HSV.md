@@ -48,3 +48,32 @@ Start the outcome interval at the first whole minute at or after the signal, not
   `REPORT_HMS_ENABLED=true`. HSV v3 создаёт новые записи под новой версией
   в существующей схеме. Обновить сначала Collector, дождаться реплея v3,
   затем обновить Telegram worker.
+
+## Диагностика запроса
+
+Telegram Worker передаёт `X-Request-ID`. Collector возвращает этот идентификатор
+в заголовке и в JSON. В отчёте при недоступности или недостаточной выборке
+отображаются код причины и идентификатор. Для HTTP-ошибки дополнительно
+отображается статус. Логи `hsv_candidates` и `hsv_worker_request_failed`
+пишут идентификатор, код причины, время и класс исключения. Collector также
+пишет PostgreSQL SQLSTATE. Текст исключения, тело ответа и строка подключения
+в эти записи не попадают.
+
+| Код | Значение |
+|---|---|
+| `HSV_HTTP_ERROR` | HTTP-ошибка на стороне Worker. При 404 проверить фактическую ревизию Collector и наличие маршрута. |
+| `HSV_TABLE_MISSING` | PostgreSQL сообщил об отсутствующей таблице или схеме. |
+| `HSV_SCHEMA_INCOMPATIBLE` | PostgreSQL сообщил о несовместимой колонке, типе или функции. |
+| `HSV_SQL_ERROR` | Другая ошибка PostgreSQL с SQLSTATE в журнале Collector. |
+| `HSV_DATABASE_UNAVAILABLE`, `HSV_DATABASE_TIMEOUT` | Ошибка соединения с PostgreSQL или прерванный SQL-запрос. |
+| `INCOMPATIBLE_REPLAY` | Версия ответа отличается от версии Worker либо витрина содержит только другие версии. |
+| `HSV_EMPTY_STORE` | У инструмента отсутствуют записи и контрольные точки всех версий. |
+| `NO_REPLAY_COVERAGE` | История текущей версии в БД есть, но у запрошенного окна нет обработанных минут. |
+| `NO_HISTORICAL_SCENARIOS` | Обработанные минуты присутствуют, но запрос не вернул сценариев этого типа. |
+| `HSV_REQUEST_TIMEOUT`, `HSV_TRANSPORT_ERROR`, `HSV_RESPONSE_FORMAT` | Таймаут Worker, сетевая ошибка или некорректная структура ответа. |
+
+Для восстановления сначала сверить работающий образ Collector и контрольный
+GET из терминала Telegram Worker. Для HSV v3 Collector создаёт схему
+`historical_validation` при старте активного replay. После запуска
+проверять покрытие и версию по ответу Worker. HMSE использует отдельную миграцию
+и процедуру запуска. [Порядок обновления HMSE](HISTORICAL_MARKET_SIMILARITY.md).

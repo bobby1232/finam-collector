@@ -2,7 +2,9 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+from uuid import UUID
 
+import httpx
 import pytest
 
 from telegram_signals.hsv import (
@@ -70,6 +72,7 @@ async def test_control_wait_long_requests_continuous_history(waiting_long):
     result = await service.validate_history(snapshot, report)
     get.assert_awaited_once_with(
         "/api/hsv/candidates",
+        headers={"X-Request-ID": result["request_id"]},
         params={
             "symbol": "SI@CONT",
             "side": "LONG",
@@ -185,3 +188,49 @@ def test_wilson_interval_and_counts():
     )
     assert summary["horizons"][0]["tp1_hits"] == 30
     assert summary["horizons"][0]["tp1_ci"] == [88.6, 100]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("http_status", "body", "reason"),
+    [
+        (404, {"detail": "Not Found"}, "HSV_HTTP_ERROR"),
+        (503, {"detail": {"reason_code": "HSV_TABLE_MISSING"}}, "HSV_TABLE_MISSING"),
+        (503, {"detail": {"reason_code": "untrusted upstream text"}}, "HSV_HTTP_ERROR"),
+        (200, {"version": VERSION}, "HSV_RESPONSE_FORMAT"),
+        (200, {"version": "hsv-replay-v2"}, "INCOMPATIBLE_REPLAY"),
+        (
+            200,
+            {
+                "version": VERSION,
+                "symbol": "SI@CONT",
+                "rows": [],
+                "coverage": {"days": 0},
+                "reason_code": "HSV_EMPTY_STORE",
+            },
+            "HSV_EMPTY_STORE",
+        ),
+    ],
+)
+async def test_worker_preserves_safe_reason(waiting_long, http_status, body, reason, caplog):
+    def upstream(request):
+        assert request.url.params["symbol"] == "SI@CONT"
+        assert UUID(request.headers["X-Request-ID"]).hex == request.headers["X-Request-ID"]
+        safe_body = body
+        if isinstance(body.get("detail"), dict):
+            safe_body = {
+                "detail": {**body["detail"], "request_id": request.headers["X-Request-ID"]}
+            }
+        return httpx.Response(http_status, json=safe_body)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(upstream), base_url="http://collector.test"
+    ) as client:
+        service = PremiumReports(None, SimpleNamespace(client=client), None, None, None)
+        result = await service.scenario_history(*waiting_long)
+    assert result["reason_code"] == reason
+    assert UUID(result["request_id"]).hex == result["request_id"]
+    assert "untrusted upstream text" not in caplog.text
+    if http_status >= 400:
+        assert result["http_status"] == http_status
+        assert result["request_id"] in caplog.text

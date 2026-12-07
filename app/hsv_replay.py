@@ -1,6 +1,7 @@
 """Independent historical Premium reconstruction, persisted by UTC day."""
 
 import asyncio
+import json
 import logging
 from bisect import bisect_left
 from datetime import UTC, datetime, time, timedelta
@@ -214,6 +215,22 @@ def replay_day(symbol, day, frames, minutes, as_of):
     return result
 
 
+def replay_error_code(error):
+    # SQLSTATE is stable and carries no SQL, DSN, role or bound parameters.
+    state = getattr(error, "sqlstate", None)
+    if state in {"42P01", "3F000"}:
+        return "HSV_TABLE_MISSING"
+    if state in {"42703", "42804", "42883", "42809"}:
+        return "HSV_SCHEMA_INCOMPATIBLE"
+    if state == "57014":
+        return "HSV_DATABASE_TIMEOUT"
+    if isinstance(error, psycopg.OperationalError):
+        return "HSV_DATABASE_UNAVAILABLE"
+    if isinstance(error, psycopg.Error):
+        return "HSV_SQL_ERROR"
+    return "HSV_INTERNAL_ERROR"
+
+
 class ReplayRepository:
     def __init__(self, db):
         self.db = db
@@ -333,7 +350,10 @@ class ReplayRepository:
         return True
 
     def candidates(self, symbol, side, status, as_of):
-        with psycopg.connect(self.db.url, row_factory=dict_row) as conn:
+        with psycopg.connect(self.db.url, row_factory=dict_row, connect_timeout=3) as conn:
+            conn.read_only = True
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            conn.execute("SET LOCAL statement_timeout = '8s'")
             coverage = conn.execute(
                 """
                 SELECT count(*) AS days, min(day) AS first_day, max(day) AS last_day,
@@ -354,7 +374,37 @@ class ReplayRepository:
                 """,
                 (symbol, VERSION, as_of - LOOKBACK, as_of, as_of, side, status),
             ).fetchall()
-        return {"version": VERSION, "symbol": HISTORY_SYMBOL, "coverage": coverage, "rows": rows}
+            reason = None
+            if not rows and not coverage["minutes"]:
+                versions = conn.execute(
+                    """
+                    SELECT
+                        EXISTS (SELECT 1 FROM historical_validation.replay_days
+                                WHERE symbol=%s AND version=%s)
+                        OR EXISTS (SELECT 1 FROM historical_validation.signals
+                                   WHERE symbol=%s AND version=%s) AS current,
+                        EXISTS (SELECT 1 FROM historical_validation.replay_days
+                                WHERE symbol=%s)
+                        OR EXISTS (SELECT 1 FROM historical_validation.signals
+                                   WHERE symbol=%s) AS any_version
+                    """,
+                    (symbol, VERSION, symbol, VERSION, symbol, symbol),
+                ).fetchone()
+                if not versions["any_version"]:
+                    reason = "HSV_EMPTY_STORE"
+                elif not versions["current"]:
+                    reason = "INCOMPATIBLE_REPLAY"
+                else:
+                    reason = "NO_REPLAY_COVERAGE"
+            elif not rows:
+                reason = "NO_HISTORICAL_SCENARIOS"
+        return {
+            "version": VERSION,
+            "symbol": HISTORY_SYMBOL,
+            "coverage": coverage,
+            "rows": rows,
+            "reason_code": reason,
+        }
 
 
 async def replay_loop(db, symbols):
@@ -366,6 +416,16 @@ async def replay_loop(db, symbols):
             for symbol in symbols:
                 worked |= await asyncio.to_thread(repository.advance, symbol, datetime.now(UTC))
             await asyncio.sleep(2 if worked else 300)
-        except Exception:
-            LOG.exception("HSV replay failed")
+        except Exception as error:
+            LOG.error(
+                "%s",
+                json.dumps(
+                    {
+                        "event": "hsv_replay_failed",
+                        "reason_code": replay_error_code(error),
+                        "error_class": type(error).__name__,
+                        "sqlstate": getattr(error, "sqlstate", None),
+                    }
+                ),
+            )
             await asyncio.sleep(60)

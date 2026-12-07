@@ -137,7 +137,10 @@
   {% set hsv = report.historical_validation %}
   <section class="panel" aria-label="Historical Signal Validation">
     {{ section_title('bars', 'HSV', 'Historical Signal Validation') }}
-    <p>{{ hsv.status }} · {{ hsv.source }}{% if hsv.reason_code %} · {{ hsv.reason_code }}{% endif %}</p>
+    <p>{{ hsv.status }} · {{ hsv.source }}{% if hsv.reason_code %} · {{ hsv.reason_code }}{% endif %}{% if hsv.http_status %} · HTTP {{ hsv.http_status }}{% endif %}</p>
+    {% if hsv.request_id and hsv.status in ['CALCULATION_ERROR', 'DATA_UNAVAILABLE', 'INSUFFICIENT_SAMPLE'] %}
+    <small>Запрос {{ hsv.request_id }}{% if hsv.elapsed_ms is defined %} · {{ hsv.elapsed_ms }} мс{% endif %}</small>
+    {% endif %}
     {% if hsv.count is defined %}
     <p>Период поиска: 90 дней · Кандидатов: {{ hsv.candidates }} · Валидных: {{ hsv.count }}</p>
     {% endif %}

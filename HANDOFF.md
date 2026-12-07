@@ -5,6 +5,11 @@
 
 ## Активные задачи
 
+### HSV — диагностика production-запроса
+
+- Ветка `ai/hsv-production-audit`. Collector и Telegram Worker разделяют HTTP, SQL, версии и состояния покрытия и связывают журнал и отчёт по идентификатору запроса. [Коды и проверка](docs/HSV.md).
+- Фактический результат production-аудита и блокер выпуска фиксируются в `ai-dev handoff finam hsv-production-audit`.
+
 ### HMSE — исторические аналоги рынка
 
 - Ветка `ai/historical-market-similarity`. Признаки и исходы PostgreSQL, защищённый Research API, OAuth MCP и раздел HMS в Premium. Дополнительная миграция и worker включаются по согласованному порядку.
