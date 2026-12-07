@@ -6,8 +6,9 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import UUID, uuid4
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 
 from .config import (
@@ -37,7 +38,7 @@ from .moex import MOSCOW, MoexClient
 from .orderbook import collect_orderbooks
 from .analysis import build_si_analysis, build_technical_snapshot, build_si_extended_snapshot
 from .decision import build_si_entry_decision
-from .hsv_replay import HISTORY_SYMBOL, ReplayRepository, replay_loop
+from .hsv_replay import HISTORY_SYMBOL, ReplayRepository, replay_error_code, replay_loop
 from .hmse_api import router as hmse_router
 from .hmse_store import Repository as HMSERepository, worker as hmse_worker
 
@@ -542,7 +543,10 @@ def backfill_status():
 
 
 @app.get("/api/hsv/candidates")
-async def hsv_candidates(symbol: str, side: str, status: str, as_of: datetime):
+async def hsv_candidates(
+    symbol: str, side: str, status: str, as_of: datetime, response: Response,
+    x_request_id: str | None = Header(default=None, alias="X-Request-ID"),
+):
     if symbol not in {SI_CURRENT_CONTRACT, HISTORY_SYMBOL} or side not in {"LONG", "SHORT"}:
         raise HTTPException(422, "Unsupported HSV instrument or side")
     if status not in {"WAIT", "LONG ZONE NEAR", "SHORT ZONE NEAR", "ENTRY CONFIRMED"}:
@@ -550,11 +554,32 @@ async def hsv_candidates(symbol: str, side: str, status: str, as_of: datetime):
     if as_of.tzinfo is None or as_of > datetime.now(timezone.utc) + timedelta(seconds=30):
         raise HTTPException(422, "Invalid HSV as_of")
     try:
-        return await asyncio.to_thread(
+        request_id = UUID(x_request_id).hex if x_request_id else uuid4().hex
+    except ValueError:
+        request_id = uuid4().hex
+    started = time.monotonic()
+    fields = {"event": "hsv_candidates", "request_id": request_id, "symbol": HISTORY_SYMBOL}
+    try:
+        result = await asyncio.to_thread(
             ReplayRepository(Database(DATABASE_URL)).candidates, HISTORY_SYMBOL, side, status, as_of
         )
-    except Exception:
-        raise HTTPException(503, "HSV replay data unavailable") from None
+    except Exception as error:
+        code = replay_error_code(error)
+        log.error("%s", json.dumps({
+            **fields, "reason_code": code, "error_class": type(error).__name__,
+            "sqlstate": getattr(error, "sqlstate", None), "http_status": 503,
+            "elapsed_ms": round((time.monotonic() - started) * 1000),
+        }))
+        raise HTTPException(
+            503, detail={"reason_code": code, "request_id": request_id},
+            headers={"X-Request-ID": request_id},
+        ) from None
+    response.headers["X-Request-ID"] = request_id
+    log.info("%s", json.dumps({
+        **fields, "reason_code": result.get("reason_code"), "http_status": 200,
+        "rows": len(result["rows"]), "elapsed_ms": round((time.monotonic() - started) * 1000),
+    }))
+    return {**result, "request_id": request_id}
 
 
 @app.get("/api/instruments")

@@ -53,3 +53,43 @@ def test_replay_frames_stop_at_previous_contract():
         for stamp, contract in zip(stamps, ("SiZ6@RTSX", "SiH7@RTSX", "SiH7@RTSX"), strict=True)
     ]
     assert frames_at({"1h": bars}, {"1h": stamps}, now, "SiH7@RTSX") == {"1h": bars[1:]}
+
+
+def test_replay_repository_distinguishes_empty_legacy_and_no_coverage():
+    import os
+
+    import psycopg
+    import pytest
+
+    from app.db import Database
+    from app.hsv_replay import VERSION, ReplayRepository
+
+    url = os.getenv("CHART_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set CHART_TEST_DATABASE_URL to an isolated PostgreSQL database")
+    repository = ReplayRepository(Database(url))
+    repository.init()
+    as_of = datetime(2026, 12, 7, 15, 2, tzinfo=UTC)
+    with psycopg.connect(url) as conn:
+        with conn.cursor() as cur:
+            cur.executemany(
+                """
+                INSERT INTO historical_validation.replay_days
+                    (symbol,version,day,minute_count,signal_count,eligible_count)
+                VALUES (%s,%s,%s,%s,0,0) ON CONFLICT DO NOTHING
+                """,
+                [
+                    ("HSV_LEGACY_TEST", "hsv-replay-v2", as_of.date(), 99),
+                    ("HSV_NO_COVERAGE_TEST", VERSION, as_of.date(), 0),
+                    ("HSV_COVERED_TEST", VERSION, as_of.date(), 99),
+                ],
+            )
+    for symbol, reason in (
+        ("HSV_EMPTY_TEST", "HSV_EMPTY_STORE"),
+        ("HSV_LEGACY_TEST", "INCOMPATIBLE_REPLAY"),
+        ("HSV_NO_COVERAGE_TEST", "NO_REPLAY_COVERAGE"),
+        ("HSV_COVERED_TEST", "NO_HISTORICAL_SCENARIOS"),
+    ):
+        result = repository.candidates(symbol, "LONG", "WAIT", as_of)
+        assert result["rows"] == []
+        assert result["reason_code"] == reason

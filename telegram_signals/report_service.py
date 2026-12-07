@@ -2,10 +2,12 @@
 
 import asyncio
 import json
+import logging
 import os
 import re
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -16,6 +18,8 @@ from finam_mcp.analytics import parse_timestamp
 
 from .clients import Collector, Telegram, TelegramRejected, TelegramUnavailable
 from .hsv import (
+    REPLAY_BACKEND_ERRORS,
+    REPLAY_EMPTY_REASONS,
     VERSION,
     fingerprint_with_reason,
     first_minute,
@@ -29,6 +33,28 @@ from .reports.market import build_report, fetch_premium_snapshot
 from .reports.renderer import STATUS_LABELS, number, render_pdf, render_png
 from .reports.schema import PremiumReport, PremiumSnapshot, PremiumTerms
 from .store import Store
+
+LOG = logging.getLogger(__name__)
+
+
+def hsv_failure(code, request_id, started, http_status=None, error_class=None):
+    fields = {
+        "reason_code": code,
+        "request_id": request_id,
+        "http_status": http_status,
+        "elapsed_ms": round((monotonic() - started) * 1000),
+    }
+    LOG.warning(
+        "%s",
+        json.dumps(
+            {
+                "event": "hsv_worker_request_failed",
+                **fields,
+                "error_class": error_class,
+            }
+        ),
+    )
+    return {"status": "CALCULATION_ERROR", "source": "HSV недоступен", **fields}
 
 
 class ReportRenderError(RuntimeError):
@@ -61,7 +87,8 @@ class PremiumReports:
             historical_similarity=options.get("historical_similarity"),
         )
 
-    async def validate_history(self, snapshot, report):
+    async def validate_history(self, snapshot, report, *, request_id=None):
+        request_id = request_id or uuid4().hex
         current, reason = fingerprint_with_reason(snapshot, report)
         if current is None:
             return {
@@ -71,6 +98,7 @@ class PremiumReports:
             }
         response = await self.collector.client.get(
             "/api/hsv/candidates",
+            headers={"X-Request-ID": request_id},
             params={
                 "symbol": current["history_symbol"],
                 "side": current["side"],
@@ -80,12 +108,24 @@ class PremiumReports:
         )
         response.raise_for_status()
         payload = response.json()
-        if payload["version"] != VERSION or payload.get("symbol") != current["history_symbol"]:
+        if not isinstance(payload, dict) or not isinstance(payload.get("version"), str):
+            raise ValueError("Invalid HSV response envelope")
+        if payload["version"] != VERSION:
             return {
                 "status": "DATA_UNAVAILABLE",
                 "source": "HSV · несовместимая витрина",
                 "reason_code": "INCOMPATIBLE_REPLAY",
+                "request_id": request_id,
             }
+        coverage = payload.get("coverage")
+        if (
+            payload.get("symbol") != current["history_symbol"]
+            or not isinstance(coverage, dict)
+            or type(coverage.get("days")) is not int
+            or coverage["days"] < 0
+            or not isinstance(payload.get("rows"), list)
+        ):
+            raise ValueError("Invalid HSV response payload")
         candidates = []
         for row in payload["rows"]:
             historical = row["profile"]
@@ -120,7 +160,11 @@ class PremiumReports:
         result["selected"] = len(windows)
         result["excluded"] = excluded
         result["history_symbol"] = current["history_symbol"]
-        if not payload["coverage"]["days"]:
+        result["request_id"] = request_id
+        backend_reason = payload.get("reason_code")
+        if isinstance(backend_reason, str) and backend_reason in REPLAY_EMPTY_REASONS:
+            result["reason_code"] = backend_reason
+        elif not payload["coverage"]["days"]:
             result["reason_code"] = "NO_REPLAY_COVERAGE"
         elif not payload["rows"]:
             result["reason_code"] = "NO_HISTORICAL_SCENARIOS"
@@ -175,20 +219,41 @@ class PremiumReports:
             return {"status": "DATA_UNAVAILABLE"}
 
     async def scenario_history(self, snapshot, report):
+        request_id = uuid4().hex
+        started = monotonic()
         try:
-            return await asyncio.wait_for(self.validate_history(snapshot, report), timeout=12)
-        except TimeoutError:
-            return {
-                "status": "CALCULATION_ERROR",
-                "source": "HSV недоступен",
-                "reason_code": "HSV_REQUEST_TIMEOUT",
-            }
-        except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError):
-            return {
-                "status": "CALCULATION_ERROR",
-                "source": "HSV недоступен",
-                "reason_code": "HSV_BACKEND_UNAVAILABLE",
-            }
+            return await asyncio.wait_for(
+                self.validate_history(snapshot, report, request_id=request_id), timeout=12
+            )
+        except (TimeoutError, httpx.TimeoutException) as error:
+            return hsv_failure(
+                "HSV_REQUEST_TIMEOUT", request_id, started, error_class=type(error).__name__
+            )
+        except httpx.HTTPStatusError as error:
+            code = "HSV_HTTP_ERROR"
+            if error.response.status_code == 503:
+                try:
+                    detail = error.response.json()["detail"]
+                    reason = detail["reason_code"]
+                    if (
+                        detail["request_id"] == request_id
+                        and isinstance(reason, str)
+                        and reason in REPLAY_BACKEND_ERRORS
+                    ):
+                        code = reason
+                except (ValueError, KeyError, TypeError):
+                    pass
+            return hsv_failure(
+                code, request_id, started, error.response.status_code, type(error).__name__
+            )
+        except (httpx.RequestError, OSError) as error:
+            return hsv_failure(
+                "HSV_TRANSPORT_ERROR", request_id, started, error_class=type(error).__name__
+            )
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as error:
+            return hsv_failure(
+                "HSV_RESPONSE_FORMAT", request_id, started, error_class=type(error).__name__
+            )
 
     def buttons(self, report_id: str) -> list[list[dict]]:
         config = self.config

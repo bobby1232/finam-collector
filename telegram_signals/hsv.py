@@ -13,6 +13,24 @@ VERSION = "hsv-replay-v3"
 STATUSES = frozenset({"ENTRY CONFIRMED", "WAIT", "LONG ZONE NEAR", "SHORT ZONE NEAR"})
 HISTORY_SYMBOL = "SI@CONT"
 MINUTE = timedelta(minutes=1)
+REPLAY_BACKEND_ERRORS = frozenset(
+    {
+        "HSV_TABLE_MISSING",
+        "HSV_SCHEMA_INCOMPATIBLE",
+        "HSV_DATABASE_UNAVAILABLE",
+        "HSV_DATABASE_TIMEOUT",
+        "HSV_SQL_ERROR",
+        "HSV_INTERNAL_ERROR",
+    }
+)
+REPLAY_EMPTY_REASONS = frozenset(
+    {
+        "HSV_EMPTY_STORE",
+        "INCOMPATIBLE_REPLAY",
+        "NO_REPLAY_COVERAGE",
+        "NO_HISTORICAL_SCENARIOS",
+    }
+)
 
 
 def si_history_symbol(symbol):
