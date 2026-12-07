@@ -104,6 +104,9 @@ def test_replay_materializes_from_postgres_and_exposes_funnel(monkeypatch):
     db.init_schema()
     repository = ReplayRepository(db)
     repository.init()
+    with psycopg.connect(url) as conn:
+        conn.execute("DELETE FROM historical_validation.replay_days WHERE symbol='SI@CONT'")
+        conn.execute("DELETE FROM historical_validation.signals WHERE symbol='SI@CONT'")
     seed(db, date(2025, 11, 3), date(2025, 11, 24))
     as_of = datetime(2025, 11, 25, 16, tzinfo=UTC)
     processed = 0
@@ -209,6 +212,9 @@ def test_replay_resume_is_restart_safe():
     db = Database(url)
     db.init_schema()
     ReplayRepository(db).init()
+    with psycopg.connect(url) as conn:
+        conn.execute("DELETE FROM historical_validation.replay_days WHERE symbol='SI@CONT'")
+        conn.execute("DELETE FROM historical_validation.signals WHERE symbol='SI@CONT'")
     seed(db, date(2025, 11, 3), date(2025, 11, 24))
     as_of = datetime(2025, 11, 25, 16, tzinfo=UTC)
     partial = ReplayRepository(Database(url))
@@ -221,7 +227,8 @@ def test_replay_resume_is_restart_safe():
     assert processed > 0
     with psycopg.connect(url) as conn:
         days, total = conn.execute(
-            "SELECT count(DISTINCT day), count(*) FROM historical_validation.replay_days"
+            "SELECT count(DISTINCT day), count(*) FROM historical_validation.replay_days "
+            "WHERE symbol='SI@CONT'"
         ).fetchone()
     assert (days, total) == (processed, processed)
     assert not ReplayRepository(Database(url)).advance("SI@CONT", as_of)
