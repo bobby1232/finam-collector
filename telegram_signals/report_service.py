@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+from collections import Counter
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from time import monotonic
@@ -24,7 +25,7 @@ from .hsv import (
     fingerprint_with_reason,
     first_minute,
     si_history_symbol,
-    similarity,
+    similarity_with_reason,
     summarize,
 )
 from .recommendation import TradeTerms
@@ -35,6 +36,14 @@ from .reports.schema import PremiumReport, PremiumSnapshot, PremiumTerms
 from .store import Store
 
 LOG = logging.getLogger(__name__)
+HMS_RESEARCH_ERRORS = {
+    "HMS_STORE_UNINSTALLED",
+    "HMS_INVALID_RESEARCH",
+    "HMS_RESEARCH_ERROR",
+    "HMS_DATABASE_TIMEOUT",
+    "HMS_SCHEMA_INCOMPATIBLE",
+    "HMS_DATABASE_UNAVAILABLE",
+}
 
 
 def hsv_failure(code, request_id, started, http_status=None, error_class=None):
@@ -90,22 +99,25 @@ class PremiumReports:
     async def validate_history(self, snapshot, report, *, request_id=None):
         request_id = request_id or uuid4().hex
         current, reason = fingerprint_with_reason(snapshot, report)
-        if current is None:
-            return {
-                "status": "DATA_UNAVAILABLE",
-                "source": "Нет сопоставимого сценария",
-                "reason_code": reason,
-            }
+        history_symbol = si_history_symbol(snapshot.symbol)
+        unavailable = {
+            "status": "DATA_UNAVAILABLE",
+            "source": "Нет сопоставимого сценария",
+            "reason_code": reason,
+        }
+        if not history_symbol or snapshot.is_demo:
+            return unavailable
+        params = {"symbol": history_symbol, "as_of": snapshot.generated_at.isoformat()}
+        # Without a current scenario, read coverage without filtering the archive.
+        if current is not None:
+            params.update(side=current["side"], status=current["status"])
         response = await self.collector.client.get(
             "/api/hsv/candidates",
             headers={"X-Request-ID": request_id},
-            params={
-                "symbol": current["history_symbol"],
-                "side": current["side"],
-                "status": current["status"],
-                "as_of": snapshot.generated_at.isoformat(),
-            },
+            params=params,
         )
+        if current is None and response.status_code == 422:
+            return unavailable  # Compatibility with a Collector that requires scenario filters.
         response.raise_for_status()
         payload = response.json()
         if not isinstance(payload, dict) or not isinstance(payload.get("version"), str):
@@ -119,41 +131,62 @@ class PremiumReports:
             }
         coverage = payload.get("coverage")
         if (
-            payload.get("symbol") != current["history_symbol"]
+            payload.get("symbol") != history_symbol
             or not isinstance(coverage, dict)
             or type(coverage.get("days")) is not int
             or coverage["days"] < 0
             or not isinstance(payload.get("rows"), list)
         ):
             raise ValueError("Invalid HSV response payload")
+        if current is None:
+            diagnostics = dict(payload.get("diagnostics") or {})
+            diagnostics["scope_candidates"] = diagnostics.get("scenarios")
+            return {
+                **unavailable,
+                "coverage": coverage,
+                "diagnostics": diagnostics,
+                "worker": payload.get("worker"),
+                "request_id": request_id,
+            }
         candidates = []
+        excluded_by_filter = Counter()
         for row in payload["rows"]:
             historical = row["profile"]
             at = parse_timestamp(historical["time"])
             end = parse_timestamp(row["outcome_available_at"])
             if not snapshot.generated_at - timedelta(days=90) <= at < snapshot.generated_at:
+                excluded_by_filter["OUTSIDE_LOOKBACK"] += 1
                 continue
             if end > snapshot.generated_at:
+                excluded_by_filter["OUTCOME_NOT_AVAILABLE_AS_OF"] += 1
                 continue
-            score = similarity(current, historical)
+            score, reason = similarity_with_reason(current, historical)
             if score is not None and score >= 0.8:
-                candidates.append((score, historical, row["outcome"], end))
+                candidates.append(
+                    (score, historical, row["outcome"], end, row.get("outcome_reason"))
+                )
+            else:
+                excluded_by_filter[reason or "BELOW_SIMILARITY_THRESHOLD"] += 1
         matches = []
         windows = []
         excluded = 0
-        for score, historical, result, end in sorted(
+        outcome_exclusions = Counter()
+        for score, historical, result, end, reason in sorted(
             candidates, key=lambda item: (-item[0], item[1]["time"])
         ):
+            if len(windows) >= 500:
+                outcome_exclusions["SAMPLE_LIMIT"] += 1
+                continue
             start = first_minute(parse_timestamp(historical["time"]))
             if any(start < right and end > left for left, right in windows):
+                outcome_exclusions["OVERLAP"] += 1
                 continue
             windows.append((start, end))
             if result is None:
                 excluded += 1
+                outcome_exclusions[reason or "INVALID_OUTCOME_UNCLASSIFIED"] += 1
                 continue
             matches.append({**result, "similarity": score, "time": historical["time"]})
-            if len(windows) >= 500:
-                break
         result = summarize(matches)
         result["candidates"] = len(candidates)
         result["coverage"] = payload["coverage"]
@@ -161,6 +194,15 @@ class PremiumReports:
         result["excluded"] = excluded
         result["history_symbol"] = current["history_symbol"]
         result["request_id"] = request_id
+        result["worker"] = payload.get("worker")
+        result["diagnostics"] = {
+            **(payload.get("diagnostics") or {}),
+            "scope_candidates": len(payload["rows"]),
+            "filtered": len(candidates),
+            "valid": len(matches),
+            "excluded_by_filter": dict(excluded_by_filter),
+            "excluded_outcomes": dict(outcome_exclusions),
+        }
         backend_reason = payload.get("reason_code")
         if isinstance(backend_reason, str) and backend_reason in REPLAY_EMPTY_REASONS:
             result["reason_code"] = backend_reason
@@ -179,12 +221,33 @@ class PremiumReports:
         return result
 
     async def research_history(self, snapshot):
+        started = monotonic()
+        research_id = None
+
+        def failure(reason, status="DATA_UNAVAILABLE", http_status=None, error_class=None):
+            elapsed = round((monotonic() - started) * 1000)
+            LOG.warning(
+                "HMS report reason=%s symbol=%s research_id=%s http_status=%s class=%s elapsed_ms=%s",
+                reason,
+                snapshot.symbol,
+                research_id,
+                http_status,
+                error_class,
+                elapsed,
+            )
+            return {
+                "status": status,
+                "reason_code": reason,
+                "research_id": research_id,
+                "http_status": http_status,
+                "elapsed_ms": elapsed,
+            }
+
         token = os.environ.get("RESEARCH_API_TOKEN", "")
         if len(token) < 32:
-            return {"status": "DATA_UNAVAILABLE"}
+            return failure("HMS_REPORT_TOKEN_UNCONFIGURED")
         path = "/api/research/market-similarity"
         headers = {"Authorization": f"Bearer {token}"}
-        research_id = None
         try:
             async with asyncio.timeout(10):
                 response = await self.collector.client.post(
@@ -203,20 +266,61 @@ class PremiumReports:
                 result = response.json()
                 research_id = result.get("research_id")
                 while result["status"] == "RUNNING":
+                    if not research_id:
+                        raise ValueError("Missing HMS research ID")
                     await asyncio.sleep(1)
                     response = await self.collector.client.get(
                         f"{path}/results/{research_id}", headers=headers
                     )
                     response.raise_for_status()
                     result = response.json()
-                return result.get("result") or {"status": result["status"]}
-        except TimeoutError:
-            return {
-                "status": "RUNNING" if research_id else "DATA_UNAVAILABLE",
-                "research_id": research_id,
-            }
-        except (httpx.HTTPError, ValueError, KeyError, TypeError):
-            return {"status": "DATA_UNAVAILABLE"}
+                if result["status"] == "COMPLETE" and isinstance(result.get("result"), dict):
+                    research = result["result"]
+                    if research.get("reason_code"):
+                        LOG.info(
+                            "HMS report reason=%s symbol=%s research_id=%s",
+                            research["reason_code"],
+                            snapshot.symbol,
+                            research_id,
+                        )
+                    return {**research, "research_id": research_id}
+                if result["status"] not in {"DATA_UNAVAILABLE", "FAILED"}:
+                    raise ValueError("Unexpected HMS status")
+                reason = result.get("reason_code")
+                return failure(
+                    reason if reason in HMS_RESEARCH_ERRORS else "HMS_BACKEND_ERROR",
+                    status=result["status"],
+                )
+        except (TimeoutError, httpx.TimeoutException) as error:
+            return failure(
+                "HMS_RESULT_WAIT_TIMEOUT" if research_id else "HMS_REQUEST_TIMEOUT",
+                status="RUNNING" if research_id else "DATA_UNAVAILABLE",
+                error_class=type(error).__name__,
+            )
+        except httpx.HTTPStatusError as error:
+            status = error.response.status_code
+            reason = {
+                401: "HMS_BACKEND_UNAUTHORIZED",
+                404: "HMS_ROUTE_OR_RESULT_NOT_FOUND",
+                422: "HMS_REQUEST_REJECTED",
+                429: "HMS_BACKEND_BUSY",
+                503: "HMS_BACKEND_UNAVAILABLE",
+            }.get(status, "HMS_HTTP_ERROR")
+            try:
+                detail = error.response.json().get("detail")
+            except (ValueError, AttributeError):
+                detail = None
+            if status == 503 and detail == "Research API not configured":
+                reason = "HMS_BACKEND_TOKEN_UNCONFIGURED"
+            elif status == 422 and detail == "Symbol is not configured for HMSE":
+                reason = "HMS_SYMBOL_UNCONFIGURED"
+            elif status == 422 and detail == "as_of must be in the past":
+                reason = "HMS_AS_OF_IN_FUTURE"
+            return failure(reason, http_status=status, error_class=type(error).__name__)
+        except httpx.RequestError as error:
+            return failure("HMS_TRANSPORT_ERROR", error_class=type(error).__name__)
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            return failure("HMS_RESPONSE_FORMAT", error_class=type(error).__name__)
 
     async def scenario_history(self, snapshot, report):
         request_id = uuid4().hex

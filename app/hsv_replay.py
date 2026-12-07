@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 from bisect import bisect_left
+from collections import Counter
 from datetime import UTC, datetime, time, timedelta
 
 import psycopg
@@ -11,7 +12,13 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from finam_mcp.analytics import INTERVAL_SECONDS
-from telegram_signals.hsv import HISTORY_SYMBOL, HORIZONS, MINUTE, VERSION, fingerprint, outcome
+from telegram_signals.hsv import (
+    HORIZONS,
+    MINUTE,
+    VERSION,
+    fingerprint_with_reason,
+    outcome_with_reason,
+)
 from telegram_signals.reports.market import build_report
 from telegram_signals.reports.schema import Candle, PremiumSnapshot
 from telegram_signals.rules import metrics
@@ -24,7 +31,7 @@ from .decision import (
     evaluate_candle_factors,
     evaluate_order_flow_factors,
 )
-from .hmse_features import Calendar
+from .hmse_features import Calendar, finite_bar
 
 LOG = logging.getLogger(__name__)
 SCHEMA = """
@@ -49,6 +56,8 @@ CREATE TABLE IF NOT EXISTS historical_validation.replay_days (
     processed_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (symbol, version, day)
 );
+ALTER TABLE historical_validation.signals ADD COLUMN IF NOT EXISTS outcome_reason text;
+ALTER TABLE historical_validation.replay_days ADD COLUMN IF NOT EXISTS diagnostics jsonb;
 """
 LOOKBACK = timedelta(days=90)
 WARMUP = timedelta(days=60)
@@ -57,16 +66,6 @@ FORWARD_BUFFER = timedelta(days=14)
 
 def midnight(day):
     return datetime.combine(day, time(), tzinfo=UTC)
-
-
-def clean(row):
-    return {
-        **row,
-        **{
-            key: float(row[key]) if row[key] is not None else None
-            for key in ("open", "high", "low", "close", "volume")
-        },
-    }
 
 
 def frames_at(frames, stamps, now, contract=None):
@@ -162,14 +161,28 @@ def replay_day(symbol, day, frames, minutes, as_of):
     scheduled = set(schedule)
     previous = None
     result = []
+    counts = Counter()
+    exclusions = Counter()
     last_key = None
     # Include prior observation for scenarios crossing midnight.
     for minute in minutes:
         now = minute["timestamp"] + timedelta(minutes=1)
         if not start - timedelta(minutes=15) <= now < stop or now.minute % 15 != 1:
             continue
+        inside = now >= start
+        if inside:
+            counts["cadence"] += 1
         contract = minute.get("contract")
         if not contract or not minute["valid_ohlc"] or minute["timestamp"] not in scheduled:
+            if inside:
+                reason = (
+                    "UNKNOWN_CONTRACT"
+                    if not contract
+                    else "INVALID_SOURCE_CANDLE"
+                    if not minute["valid_ohlc"]
+                    else "OUTSIDE_CALENDAR"
+                )
+                exclusions[reason] += 1
             previous = last_key = None
             continue
         rows = frames_at(frames, stamps, now, contract)
@@ -177,13 +190,19 @@ def replay_day(symbol, day, frames, minutes, as_of):
             previous = last_key = None
         current = reconstruct(symbol, now, rows, minute)
         if current is None:
+            if inside:
+                exclusions["INSUFFICIENT_WARMUP"] += 1
             previous = None
             last_key = None
             continue
         report = build_report(current, previous)
         previous = current
-        profile = fingerprint(current, report)
+        if inside:
+            counts["features"] += 1
+        profile, reason = fingerprint_with_reason(current, report)
         if profile is None:
+            if inside:
+                exclusions[reason] += 1
             last_key = None
             continue
         key = (
@@ -198,6 +217,8 @@ def replay_day(symbol, day, frames, minutes, as_of):
             profile["tp2"],
         )
         if key == last_key:
+            if inside:
+                exclusions["DUPLICATE_SCENARIO"] += 1
             continue
         last_key = key
         if now < start:
@@ -205,14 +226,15 @@ def replay_day(symbol, day, frames, minutes, as_of):
         index = bisect_left(schedule, now)
         expected = schedule[index : index + HORIZONS[-1]]
         if len(expected) < HORIZONS[-1]:
+            exclusions["IMMATURE_OUTCOME_WINDOW"] += 1
             continue
         end = expected[-1] + MINUTE
         left = bisect_left(minute_times, now)
         right = bisect_left(minute_times, end)
         profile["actual_contract"] = contract
-        observed = outcome(profile, minutes[left:right], as_of, expected)
-        result.append((now, profile, observed, end))
-    return result
+        observed, reason = outcome_with_reason(profile, minutes[left:right], as_of, expected)
+        result.append((now, profile, observed, end, reason))
+    return result, {**counts, "excluded": dict(exclusions)}
 
 
 def replay_error_code(error):
@@ -236,7 +258,9 @@ class ReplayRepository:
         self.db = db
 
     def init(self):
-        with psycopg.connect(self.db.url) as conn:
+        with psycopg.connect(self.db.url, connect_timeout=5) as conn:
+            conn.execute("SET LOCAL lock_timeout = '2s'")
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext('hsv:migrate'))")
             conn.execute(SCHEMA)
 
     def advance(self, symbol, now):
@@ -245,16 +269,24 @@ class ReplayRepository:
         latest = mature_day(symbol, now)
         if latest is None or latest < earliest:
             return False
-        with psycopg.connect(self.db.url, row_factory=dict_row) as conn:
+        with psycopg.connect(self.db.url, row_factory=dict_row, connect_timeout=5) as conn:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             conn.execute("SET LOCAL statement_timeout = '60s'")
+            first = conn.execute(
+                """SELECT min(ts) AS first FROM candles
+                   WHERE ticker=%s AND timeframe='TIME_FRAME_M1' AND ts < %s""",
+                (symbol, now),
+            ).fetchone()["first"]
+            if first is None:
+                return False
+            earliest = max(earliest, first.astimezone(UTC).date())
             row = conn.execute(
                 """
                 SELECT d::date AS day
                 FROM generate_series(%s::date, %s::date, interval '1 day') AS d
                 LEFT JOIN historical_validation.replay_days r
                   ON r.day = d::date AND r.symbol = %s AND r.version = %s
-                WHERE r.day IS NULL OR (
+                WHERE r.day IS NULL OR r.diagnostics IS NULL OR (
                     r.processed_at < now() - interval '1 day' AND EXISTS (
                         SELECT 1 FROM candles c
                         WHERE c.ticker = %s AND c.timeframe = 'TIME_FRAME_M1'
@@ -282,7 +314,7 @@ class ReplayRepository:
                 return False
             frames = {
                 frame: [
-                    clean(bar)
+                    finite_bar(bar)
                     for bar in self.db.analytics_bars(
                         symbol, frame, start - WARMUP, stop, 20000, connection=conn
                     )
@@ -290,7 +322,7 @@ class ReplayRepository:
                 for frame in ("5m", "15m", "1h")
             }
             minutes = [
-                clean(bar)
+                finite_bar(bar)
                 for bar in self.db.analytics_bars(
                     symbol,
                     "1m",
@@ -300,7 +332,7 @@ class ReplayRepository:
                     connection=conn,
                 )
             ]
-            rows = replay_day(symbol, day, frames, minutes, now)
+            rows, diagnostics = replay_day(symbol, day, frames, minutes, now)
             conn.execute(
                 """
                 DELETE FROM historical_validation.signals
@@ -312,8 +344,8 @@ class ReplayRepository:
                 cur.executemany(
                     """
                     INSERT INTO historical_validation.signals
-                      (symbol,version,signal_at,profile,outcome,outcome_available_at)
-                    VALUES (%s,%s,%s,%s,%s,%s)
+                      (symbol,version,signal_at,profile,outcome,outcome_available_at,outcome_reason)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s)
                     """,
                     [
                         (
@@ -323,19 +355,21 @@ class ReplayRepository:
                             Jsonb(profile),
                             Jsonb(result) if result is not None else None,
                             end,
+                            reason,
                         )
-                        for at, profile, result, end in rows
+                        for at, profile, result, end, reason in rows
                     ],
                 )
             conn.execute(
                 """
                 INSERT INTO historical_validation.replay_days
-                    (symbol,version,day,minute_count,signal_count,eligible_count,processed_at)
-                VALUES (%s,%s,%s,%s,%s,%s,now())
+                    (symbol,version,day,minute_count,signal_count,eligible_count,diagnostics,processed_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,now())
                 ON CONFLICT (symbol,version,day) DO UPDATE SET
                     minute_count=excluded.minute_count,
                     signal_count=excluded.signal_count,
                     eligible_count=excluded.eligible_count,
+                    diagnostics=excluded.diagnostics,
                     processed_at=excluded.processed_at
                 """,
                 (
@@ -344,7 +378,8 @@ class ReplayRepository:
                     day,
                     sum(start <= bar["timestamp"] < stop for bar in minutes),
                     len(rows),
-                    sum(result is not None for _, _, result, _ in rows),
+                    sum(result is not None for _, _, result, _, _ in rows),
+                    Jsonb(diagnostics),
                 ),
             )
         return True
@@ -357,15 +392,59 @@ class ReplayRepository:
             coverage = conn.execute(
                 """
                 SELECT count(*) AS days, min(day) AS first_day, max(day) AS last_day,
+                       count(*) FILTER (WHERE minute_count > 0) AS days_with_candles,
                        coalesce(sum(minute_count),0) AS minutes
                 FROM historical_validation.replay_days
                 WHERE symbol=%s AND version=%s AND day >= %s AND day <= %s
                 """,
-                (symbol, VERSION, (as_of - LOOKBACK).date(), as_of.astimezone(UTC).date()),
+                (
+                    symbol,
+                    VERSION,
+                    (as_of - LOOKBACK).astimezone(UTC).date(),
+                    as_of.astimezone(UTC).date(),
+                ),
+            ).fetchone()
+            day_rows = conn.execute(
+                """
+                SELECT diagnostics
+                FROM historical_validation.replay_days
+                WHERE symbol=%s AND version=%s AND day BETWEEN %s AND %s
+                """,
+                (
+                    symbol,
+                    VERSION,
+                    (as_of - LOOKBACK).astimezone(UTC).date(),
+                    as_of.astimezone(UTC).date(),
+                ),
+            ).fetchall()
+            replay_exclusions = Counter()
+            calculated = cadence = 0
+            for record in day_rows:
+                diagnostics = record["diagnostics"] or {}
+                replay_exclusions.update(diagnostics.get("excluded", {}))
+                calculated += diagnostics.get("features", 0)
+                cadence += diagnostics.get("cadence", 0)
+            inventory = conn.execute(
+                """
+                SELECT count(*) AS n, count(*) FILTER (WHERE contract IS NULL) AS unlabelled,
+                       min(ts) AS first_at, max(ts) AS last_at
+                FROM candles WHERE ticker=%s AND timeframe='TIME_FRAME_M1'
+                    AND ts >= %s AND ts < %s
+                """,
+                (symbol, as_of - LOOKBACK, as_of.replace(second=0, microsecond=0)),
+            ).fetchone()
+            scenarios = conn.execute(
+                """
+                SELECT count(*) AS total,
+                       count(*) FILTER (WHERE outcome_available_at > %s) AS immature
+                FROM historical_validation.signals
+                WHERE symbol=%s AND version=%s AND signal_at >= %s AND signal_at < %s
+                """,
+                (as_of, symbol, VERSION, as_of - LOOKBACK, as_of),
             ).fetchone()
             rows = conn.execute(
                 """
-                SELECT profile,outcome,outcome_available_at
+                SELECT profile,outcome,outcome_available_at,outcome_reason
                 FROM historical_validation.signals
                 WHERE symbol=%s AND version=%s AND signal_at >= %s
                   AND signal_at < %s AND outcome_available_at <= %s
@@ -396,27 +475,56 @@ class ReplayRepository:
                     reason = "INCOMPATIBLE_REPLAY"
                 else:
                     reason = "NO_REPLAY_COVERAGE"
-            elif not rows:
+            elif not rows and side is not None:
                 reason = "NO_HISTORICAL_SCENARIOS"
         return {
             "version": VERSION,
-            "symbol": HISTORY_SYMBOL,
+            "symbol": symbol,
             "coverage": coverage,
             "rows": rows,
             "reason_code": reason,
+            "diagnostics": {
+                "source": inventory,
+                "cadence": cadence,
+                "features": calculated
+                if all(row["diagnostics"] is not None for row in day_rows)
+                else None,
+                "scenarios": scenarios["total"],
+                "scope_candidates": len(rows),
+                "excluded_during_replay": dict(replay_exclusions),
+                "excluded_before_matching": {
+                    "OUTCOME_NOT_AVAILABLE_AS_OF": scenarios["immature"],
+                    **(
+                        {
+                            "OTHER_SIDE_OR_STATUS": scenarios["total"]
+                            - scenarios["immature"]
+                            - len(rows)
+                        }
+                        if side is not None
+                        else {}
+                    ),
+                },
+            },
         }
 
 
-async def replay_loop(db, symbols):
+async def replay_loop(db, symbols, runtime):
     repository = ReplayRepository(db)
     while True:
         try:
+            runtime.update(status="STARTING", reason_code=None)
             await asyncio.to_thread(repository.init)
-            worked = False
-            for symbol in symbols:
-                worked |= await asyncio.to_thread(repository.advance, symbol, datetime.now(UTC))
-            await asyncio.sleep(2 if worked else 300)
+            while True:
+                runtime["status"] = "RUNNING"
+                worked = False
+                for symbol in symbols:
+                    worked |= await asyncio.to_thread(repository.advance, symbol, datetime.now(UTC))
+                runtime.update(
+                    status="BACKFILLING" if worked else "IDLE", last_run=datetime.now(UTC)
+                )
+                await asyncio.sleep(2 if worked else 300)
         except Exception as error:
+            runtime.update(status="ERROR", reason_code=replay_error_code(error))
             LOG.error(
                 "%s",
                 json.dumps(

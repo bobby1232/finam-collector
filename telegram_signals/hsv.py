@@ -118,22 +118,26 @@ def fingerprint(snapshot, report):
     return fingerprint_with_reason(snapshot, report)[0]
 
 
-def similarity(left, right):
+def similarity_with_reason(left, right):
     left_source = left.get("history_symbol", left["symbol"])
     right_source = right.get("history_symbol", right["symbol"])
     if left_source != right_source:
-        return None
+        return None, "HISTORY_SYMBOL_MISMATCH"
     if any(left[key] != right[key] for key in ("status", "side", "methodology")):
-        return None
+        return None, "SCENARIO_OR_METHODOLOGY_MISMATCH"
     a, b = left["features"], right["features"]
     common = a.keys() & b.keys()
     if len(common) < 9 or len(common) / len(a.keys() | b.keys()) < 0.8:
-        return None
+        return None, "INSUFFICIENT_SHARED_FEATURES"
     distances = []
     for key in common:
         scale = 0.003 if key == "atr" else 0.15 if key.endswith("rsi14") else 1.0
         distances.append(min(abs(a[key] - b[key]) / scale, 1))
-    return 1 - sum(distances) / len(distances)
+    return 1 - sum(distances) / len(distances), None
+
+
+def similarity(left, right):
+    return similarity_with_reason(left, right)[0]
 
 
 def confirms_long(opening, low, close, stop, entry):
@@ -164,29 +168,31 @@ def first_minute(at):
     return first + MINUTE if first < at else first
 
 
-def outcome(profile, bars, as_of, expected):
+def outcome_with_reason(profile, bars, as_of, expected):
     """Use 600 scheduled minutes. Entry requires a closed 15m signal, then a later open."""
     if len(expected) != HORIZONS[-1] or expected[-1] + MINUTE > as_of:
-        return None
+        return None, "IMMATURE_OUTCOME_WINDOW"
     selected = {}
     contract = profile.get("actual_contract")
     first, end = expected[0], expected[-1] + MINUTE
     for bar in bars:
         stamp = parse_timestamp(bar["timestamp"])
         if first <= stamp < end:
-            if stamp in selected or (contract is not None and bar.get("contract") != contract):
-                return None
+            if stamp in selected:
+                return None, "DUPLICATE_MINUTE"
+            if contract is not None and bar.get("contract") != contract:
+                return None, "OUTCOME_CONTRACT_MISMATCH"
             if not bar.get("valid_ohlc", True):
-                return None
+                return None, "INVALID_OUTCOME_CANDLE"
             opening, high, low, close = (float(bar[k]) for k in ("open", "high", "low", "close"))
             if not (
                 all(math.isfinite(x) for x in (opening, high, low, close))
                 and 0 < low <= min(opening, close) <= max(opening, close) <= high
             ):
-                return None
+                return None, "INVALID_OUTCOME_CANDLE"
             selected[stamp] = {"open": opening, "high": high, "low": low, "close": close}
     if selected.keys() != set(expected):
-        return None
+        return None, "MISSING_OR_UNSCHEDULED_OUTCOME_MINUTE"
 
     direction = 1 if profile["side"] == "LONG" else -1
     active = not profile["conditional"]
@@ -231,7 +237,7 @@ def outcome(profile, bars, as_of, expected):
         hit1, hit2 = (favorable >= profile[key] * direction for key in ("tp1", "tp2"))
         hit_stop = adverse <= profile["stop"] * direction
         if hit_stop and (hit2 or (hit1 and tp1 is None)):
-            return None
+            return None, "AMBIGUOUS_BARRIER_ORDER"
         if hit_stop:
             stop = i
             break
@@ -248,7 +254,11 @@ def outcome(profile, bars, as_of, expected):
         "sl": stop if tp1 is None else None,
         "activation": activation,
         "entry_at": entry_at,
-    }
+    }, None
+
+
+def outcome(profile, bars, as_of, expected):
+    return outcome_with_reason(profile, bars, as_of, expected)[0]
 
 
 def wilson_interval(hits, count):

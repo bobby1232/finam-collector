@@ -40,3 +40,6 @@ CREATE TABLE IF NOT EXISTS market_research.hmse_checkpoints (
     processed_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (instrument, feature_version, methodology_version, day)
 );
+
+ALTER TABLE market_research.hmse_checkpoints
+    ADD COLUMN IF NOT EXISTS feature_exclusions jsonb;

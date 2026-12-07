@@ -85,7 +85,12 @@ async def test_control_wait_long_requests_continuous_history(waiting_long):
     report.trade = replace(report.trade, entry=82700)
     result = await service.validate_history(snapshot, report)
     assert result["reason_code"] == "INVALID_PLAN_GEOMETRY"
-    assert get.await_count == 1
+    assert get.await_count == 2
+    get.assert_awaited_with(
+        "/api/hsv/candidates",
+        headers={"X-Request-ID": result["request_id"]},
+        params={"symbol": "SI@CONT", "as_of": NOW.isoformat()},
+    )
 
 
 @pytest.mark.parametrize(

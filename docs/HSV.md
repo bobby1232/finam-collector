@@ -74,6 +74,10 @@ Telegram Worker передаёт `X-Request-ID`. Collector возвращает 
 
 Для восстановления сначала сверить работающий образ Collector и контрольный
 GET из терминала Telegram Worker. Для HSV v3 Collector создаёт схему
-`historical_validation` при старте активного replay. После запуска
-проверять покрытие и версию по ответу Worker. HMSE использует отдельную миграцию
-и процедуру запуска. [Порядок обновления HMSE](HISTORICAL_MARKET_SIMILARITY.md).
+`historical_validation` при старте активного replay. Replay проверяет хранящиеся
+минуты `SI@CONT` независимо от списка опрашиваемых символов. В ответе Collector
+проверять `worker.status`, `coverage.days_with_candles`, `diagnostics.source` и
+причины отсева. Запрос без `side` и `status` возвращает покрытие без отбора
+сценариев. Счётчики расчёта признаков относятся к обработанным UTC-дням,
+а исходные минуты и кандидаты — к точному интервалу запроса.
+[Порядок обновления HMSE](HISTORICAL_MARKET_SIMILARITY.md).

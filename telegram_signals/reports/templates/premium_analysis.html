@@ -145,6 +145,19 @@
     <p>Период поиска: 90 дней · Кандидатов: {{ hsv.candidates }} · Валидных: {{ hsv.count }}</p>
     {% endif %}
     {% if hsv.coverage is defined %}<p>Обработано дней: {{ hsv.coverage.days }} · {{ hsv.coverage.first_day }} — {{ hsv.coverage.last_day }}</p>{% endif %}
+    {% if hsv.worker %}<p>Market Replay · {{ hsv.worker.status }}{% if hsv.worker.reason_code %} · {{ hsv.worker.reason_code }}{% endif %}</p>{% endif %}
+    {% if hsv.diagnostics is defined %}
+    {% from 'history_diagnostics.html' import funnel %}
+    {% set d = hsv.diagnostics %}
+    {% set raw = d.source|default({}) %}
+    {{ funnel([
+      ('Исходные свечи 1m', raw.n, {'WITHOUT_CONTRACT': raw.unlabelled|default(0)}),
+      ('Рассчитанные наборы признаков', d.features, d.excluded_during_replay),
+      ('Исторические кандидаты', d.scope_candidates, d.excluded_before_matching),
+      ('Прошли фильтр сходства', d.filtered, d.excluded_by_filter),
+      ('Валидные исходы', d.valid, d.excluded_outcomes)
+    ]) }}
+    {% endif %}
     {% if hsv.status in ['VALIDATED', 'APPROXIMATE_RECONSTRUCTION'] %}
     <p>Медианное сходство: {{ hsv.similarity|amount }}%</p>
     {% if hsv.entered is defined %}<p>Вход подтверждён: {{ hsv.entered }} · Без входа: {{ hsv.unentered }} · Частоты от всех валидных сценариев</p>{% endif %}

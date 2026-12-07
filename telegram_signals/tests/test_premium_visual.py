@@ -99,7 +99,21 @@ async def test_hms_png_and_pdf_for_cancelled_scenario():
             "actual_depth_days": 90,
             "observations": 600,
             "reference": {"closed_at": "2026-12-01T09:55:00Z"},
-            "coverage": {"candles": {"observed_minutes": 1000, "calendar_expected_minutes": 1010}},
+            "coverage": {
+                "candles": {
+                    "records": 1000,
+                    "observed_minutes": 1000,
+                    "calendar_expected_minutes": 1010,
+                },
+                "feature_exclusions": {"INSUFFICIENT_WARMUP": 14},
+            },
+            "diagnostics": {
+                "features": 600,
+                "candidates": 599,
+                "filtered": 40,
+                "excluded_before_matching": {"CURRENT_REFERENCE": 1},
+                "excluded_by_filter": {"BELOW_SIMILARITY_THRESHOLD": 559},
+            },
             "levels": [
                 {
                     "matches": 40,
@@ -110,6 +124,7 @@ async def test_hms_png_and_pdf_for_cancelled_scenario():
                             "independent_episodes": 35,
                             "status": "MODERATE_SAMPLE",
                             "points": {"change": {"median": 12}},
+                            "excluded": {"OVERLAP": 5},
                             "barriers": {"100.0": {"up": hit, "down": hit}},
                             "change_histogram": [{"min": -20, "max": 8, "count": 10}],
                         }
@@ -118,6 +133,21 @@ async def test_hms_png_and_pdf_for_cancelled_scenario():
                     "similarity_histogram": [{"min": 70, "max": 80, "count": 10}],
                 }
             ],
+        },
+        historical_validation={
+            "status": "INSUFFICIENT_SAMPLE",
+            "source": "Market Replay",
+            "diagnostics": {
+                "source": {"n": 300, "unlabelled": 12},
+                "features": 20,
+                "scope_candidates": 8,
+                "filtered": 3,
+                "valid": 2,
+                "excluded_during_replay": {"UNKNOWN_CONTRACT": 4},
+                "excluded_before_matching": {"OTHER_SIDE_OR_STATUS": 12},
+                "excluded_by_filter": {"BELOW_SIMILARITY_THRESHOLD": 5},
+                "excluded_outcomes": {"AMBIGUOUS_BARRIER_ORDER": 1},
+            },
         },
     )
     html = build_html(report)
@@ -128,6 +158,9 @@ async def test_hms_png_and_pdf_for_cancelled_scenario():
         "Медианная траектория",
         "Распределение оценок схожести",
         "Частоты достижения положительных",
+        "Диагностика исторической выборки",
+        "BELOW_SIMILARITY_THRESHOLD (559)",
+        "AMBIGUOUS_BARRIER_ORDER (1)",
     ):
         assert label in html
     assert (await render_png(report)).startswith(b"\x89PNG")

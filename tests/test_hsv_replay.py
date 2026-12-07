@@ -1,6 +1,14 @@
-from datetime import UTC, datetime, timedelta
+import os
+from datetime import UTC, date, datetime, timedelta
 
-from app.hsv_replay import frames_at
+import psycopg
+import pytest
+from fastapi.testclient import TestClient
+
+from app import main
+from app.db import Database
+from app.hsv_replay import VERSION, ReplayRepository, frames_at
+from tests.test_hmse_postgres import seed
 
 
 def test_replay_does_not_read_future_buckets():
@@ -56,18 +64,11 @@ def test_replay_frames_stop_at_previous_contract():
 
 
 def test_replay_repository_distinguishes_empty_legacy_and_no_coverage():
-    import os
-
-    import psycopg
-    import pytest
-
-    from app.db import Database
-    from app.hsv_replay import VERSION, ReplayRepository
-
     url = os.getenv("CHART_TEST_DATABASE_URL")
     if not url:
         pytest.skip("Set CHART_TEST_DATABASE_URL to an isolated PostgreSQL database")
     repository = ReplayRepository(Database(url))
+    repository.db.init_schema()
     repository.init()
     as_of = datetime(2026, 12, 7, 15, 2, tzinfo=UTC)
     with psycopg.connect(url) as conn:
@@ -93,3 +94,39 @@ def test_replay_repository_distinguishes_empty_legacy_and_no_coverage():
         result = repository.candidates(symbol, "LONG", "WAIT", as_of)
         assert result["rows"] == []
         assert result["reason_code"] == reason
+
+
+def test_replay_materializes_from_postgres_and_exposes_funnel(monkeypatch):
+    url = os.getenv("CHART_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set CHART_TEST_DATABASE_URL to an isolated PostgreSQL database")
+    db = Database(url)
+    db.init_schema()
+    repository = ReplayRepository(db)
+    repository.init()
+    seed(db, date(2025, 11, 3), date(2025, 11, 24))
+    as_of = datetime(2025, 11, 25, 16, tzinfo=UTC)
+    processed = 0
+    while repository.advance("SI@CONT", as_of):
+        processed += 1
+        assert processed <= 90
+    assert processed > 0
+
+    monkeypatch.setattr(main, "DATABASE_URL", url)
+    response = TestClient(main.app).get(
+        "/api/hsv/candidates",
+        params={"symbol": "SiZ6", "as_of": as_of.isoformat(), "side": "LONG", "status": "WAIT"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["symbol"] == "SI@CONT"
+    assert data["coverage"]["days"] >= data["coverage"]["days_with_candles"] > 0
+    diagnostics = data["diagnostics"]
+    assert diagnostics["source"]["n"] > 0
+    assert diagnostics["cadence"] > diagnostics["features"] > 0
+    assert diagnostics["excluded_during_replay"]["INSUFFICIENT_WARMUP"] > 0
+    assert diagnostics["scope_candidates"] == len(data["rows"]) > 0
+    assert any(row["outcome"] is not None for row in data["rows"])
+    assert diagnostics["scenarios"] == (
+        len(data["rows"]) + sum(diagnostics["excluded_before_matching"].values())
+    )

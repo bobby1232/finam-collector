@@ -1,4 +1,5 @@
 {% set hms = report.historical_similarity %}
+{% from 'history_diagnostics.html' import funnel %}
 {% macro freq(value) -%}
   {% if value is not none %}{{ (100*value)|amount(1) }}%{% else %}—{% endif %}
 {%- endmacro %}
@@ -9,8 +10,25 @@
 {%- endmacro %}
 <section class="panel hms-panel" aria-label="Historical Market Similarity">
   <h2>HMS · Исторические аналоги рынка</h2>
+  {% if hms.reason_code %}
+  <p>{{ hms.status }} · {{ hms.reason_code }}{% if hms.http_status %} · HTTP {{ hms.http_status }}{% endif %}</p>
+  {% endif %}
+  {% if hms.research_id and hms.status != 'COMPLETE' %}<small>Исследование {{ hms.research_id }}</small>{% endif %}
   {% if hms.levels %}
   {% set level = hms.levels[0] %}
+  {% if hms.diagnostics is defined %}
+    {% set diagnosis = hms.diagnostics %}
+    {% set stages = namespace(outcomes=[]) %}
+    {% for horizon, sample in level.horizons.items() %}
+      {% set stages.outcomes = stages.outcomes + [('Валидные исходы · ' ~ horizon, sample.independent_episodes, sample.excluded)] %}
+    {% endfor %}
+    {{ funnel([
+      ('Исходные свечи 1m', hms.coverage.candles.records, {}),
+      ('Рассчитанные признаки 5m', diagnosis.features, hms.coverage.feature_exclusions|default({})),
+      ('Исторические кандидаты', diagnosis.candidates, diagnosis.excluded_before_matching),
+      ('Прошли фильтры', diagnosis.filtered, diagnosis.excluded_by_filter),
+    ] + stages.outcomes) }}
+  {% endif %}
   <p>{{ hms.requested_start|local_time(zone, '%d.%m.%Y') }} — {{ hms.requested_end|local_time(zone, '%d.%m.%Y') }}
      · Глубина витрины {{ hms.actual_depth_days|amount(1) }} дн. · Наблюдений {{ hms.observations }}</p>
   <p>Совпадений {{ level.matches }} · Средняя / медианная схожесть
@@ -78,7 +96,7 @@
   <p>Зелёный · повышение. Красный · снижение.</p>
   {% endif %}
   {% endif %}
-  {% else %}
-  <p>{{ 'Исследование выполняется' if hms.status == 'RUNNING' else 'Историческое исследование недоступно' }}.</p>
+  {% elif not hms.reason_code %}
+  <p>{{ hms.status }} · Причина отсутствует в ответе Collector.</p>
   {% endif %}
 </section>

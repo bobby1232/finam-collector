@@ -137,7 +137,7 @@ def contract_for(symbol, row):
     return row["contract"] if symbol.endswith("@CONT") else row["contract"] or symbol
 
 
-def continuous_runs(symbol, rows, width, calendar):
+def continuous_runs(symbol, rows, width, calendar, excluded=None):
     run = []
     contract = None
     for raw in rows:
@@ -157,6 +157,15 @@ def continuous_runs(symbol, rows, width, calendar):
                 else calendar.count(raw["first_minute"], raw["last_minute"] + MINUTE) == expected
             )
         )
+        if not valid and excluded is not None:
+            if not raw["valid_ohlc"]:
+                excluded["INVALID_SOURCE_CANDLE"] += 1
+            elif not current:
+                excluded["UNKNOWN_OR_MIXED_CONTRACT"] += 1
+            elif not expected:
+                excluded["OUTSIDE_CALENDAR"] += 1
+            else:
+                excluded["INCOMPLETE_OR_UNSCHEDULED_BUCKET"] += 1
         if (
             not valid
             or current != contract
@@ -328,11 +337,16 @@ def flow_features(flow, close, price_direction):
     return out
 
 
-def build_features(symbol, frames, calendar, start, stop, flow):
+def build_features(symbol, frames, calendar, start, stop, flow, excluded=None):
     snapshots = {}
     for frame, rows in frames.items():
         width = timedelta(seconds=INTERVAL_SECONDS[frame])
         values, times = [], []
+        source = (bar for bar in rows if start <= bar["timestamp"] + width <= stop)
+        if frame == "5m" and excluded is not None:
+            # Inspect only the processed day's buckets. Warmup can affect the indicators.
+            for _ in continuous_runs(symbol, source, width, calendar, excluded):
+                pass
         for run in continuous_runs(symbol, rows, width, calendar):
             rsi = rsi_series([b["close"] for b in run])
             metadata = indicators(run) if frame == "5m" else None
@@ -363,7 +377,15 @@ def build_features(symbol, frames, calendar, start, stop, flow):
                 if vwap_valid and bar["volume"]:
                     vwap_volume += bar["volume"]
                     vwap_sum += bar["vwap"] * bar["volume"]
-                if start <= at and facts["rsi"] is not None and metadata[0][i]:
+                if start <= at and (facts["rsi"] is None or not metadata[0][i]):
+                    if excluded is not None:
+                        reason = (
+                            "INSUFFICIENT_WARMUP"
+                            if facts["rsi"] is None or metadata[0][i] is None
+                            else "ZERO_ATR"
+                        )
+                        excluded[reason] += 1
+                elif start <= at:
                     vwap = vwap_sum / vwap_volume if vwap_valid and vwap_volume else None
                     vector = trend_and_structure(run, i, metadata, vwap)
                     vector["session_progress"] = (at - calendar.starts[slot]) / (

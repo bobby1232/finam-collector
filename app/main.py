@@ -38,7 +38,9 @@ from .moex import MOSCOW, MoexClient
 from .orderbook import collect_orderbooks
 from .analysis import build_si_analysis, build_technical_snapshot, build_si_extended_snapshot
 from .decision import build_si_entry_decision
-from .hsv_replay import HISTORY_SYMBOL, ReplayRepository, replay_error_code, replay_loop
+from telegram_signals.hsv import HISTORY_SYMBOL
+
+from .hsv_replay import ReplayRepository, replay_error_code, replay_loop
 from .hmse_api import router as hmse_router
 from .hmse_store import Repository as HMSERepository, worker as hmse_worker
 
@@ -53,6 +55,8 @@ HMSE_ENABLED = os.getenv("HMSE_ENABLED", "false").lower() in {"true", "1"}
 HMSE_SYMBOLS = tuple(dict.fromkeys(x.strip() for x in os.getenv(
     "HMSE_SYMBOLS", f"SI@CONT,{SI_CURRENT_CONTRACT}").split(",") if x.strip()))
 hmse_runtime = {"status": "STARTING" if HMSE_ENABLED else "DISABLED", "error": None}
+HSV_REPLAY_ENABLED = os.getenv("HSV_REPLAY_ENABLED", "true").lower() in {"true", "1"}
+hsv_runtime = {"status": "STARTING" if HSV_REPLAY_ENABLED else "DISABLED", "reason_code": None}
 
 
 state = {
@@ -446,13 +450,9 @@ async def lifespan(app: FastAPI):
     ]
     if HMSE_ENABLED and HMSE_SYMBOLS:
         tasks.append(asyncio.create_task(hmse_worker(HMSERepository(db), HMSE_SYMBOLS, hmse_runtime)))
-    if os.getenv("HSV_REPLAY_ENABLED", "true").lower() in {"true", "1"}:
-        hsv_symbols = tuple(
-            x.symbol for x in INSTRUMENTS
-            if x.timeframe == "TIME_FRAME_M1" and x.symbol == HISTORY_SYMBOL
-        )
-        if hsv_symbols:
-            tasks.append(asyncio.create_task(replay_loop(db, hsv_symbols)))
+    if HSV_REPLAY_ENABLED:
+        # Replay reads stored minutes independently of the live polling list.
+        tasks.append(asyncio.create_task(replay_loop(db, (HISTORY_SYMBOL,), hsv_runtime)))
     moex_symbols = tuple(
         x.symbol
         for x in INSTRUMENTS
@@ -544,12 +544,15 @@ def backfill_status():
 
 @app.get("/api/hsv/candidates")
 async def hsv_candidates(
-    symbol: str, side: str, status: str, as_of: datetime, response: Response,
+    symbol: str, as_of: datetime, response: Response,
+    side: str | None = None, status: str | None = None,
     x_request_id: str | None = Header(default=None, alias="X-Request-ID"),
 ):
-    if symbol not in {SI_CURRENT_CONTRACT, HISTORY_SYMBOL} or side not in {"LONG", "SHORT"}:
+    if symbol not in {SI_CURRENT_CONTRACT, SI_CURRENT_CONTRACT.split("@")[0], HISTORY_SYMBOL}:
+        raise HTTPException(422, "Unsupported HSV instrument")
+    if (side is None) != (status is None) or side not in {None, "LONG", "SHORT"}:
         raise HTTPException(422, "Unsupported HSV instrument or side")
-    if status not in {"WAIT", "LONG ZONE NEAR", "SHORT ZONE NEAR", "ENTRY CONFIRMED"}:
+    if status not in {None, "WAIT", "LONG ZONE NEAR", "SHORT ZONE NEAR", "ENTRY CONFIRMED"}:
         raise HTTPException(422, "Unsupported HSV status")
     if as_of.tzinfo is None or as_of > datetime.now(timezone.utc) + timedelta(seconds=30):
         raise HTTPException(422, "Invalid HSV as_of")
@@ -579,7 +582,7 @@ async def hsv_candidates(
         **fields, "reason_code": result.get("reason_code"), "http_status": 200,
         "rows": len(result["rows"]), "elapsed_ms": round((time.monotonic() - started) * 1000),
     }))
-    return {**result, "request_id": request_id}
+    return {**result, "request_id": request_id, "worker": dict(hsv_runtime)}
 
 
 @app.get("/api/instruments")
