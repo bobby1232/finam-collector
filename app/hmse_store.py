@@ -5,6 +5,7 @@ import asyncio
 import logging
 import os
 from bisect import bisect_left
+from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -60,6 +61,7 @@ class Repository:
 
     def migrate(self):
         with self.connection() as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext('hmse:migrate'))")
             conn.execute(SCHEMA.read_text())
 
     def bounds(self, conn, symbol, cutoff):
@@ -209,7 +211,32 @@ class Repository:
             """,
             (symbol, *VERSIONS, start, end, end),
         ).fetchone()
-        return {**source, "features": feature, "outcomes": outcome}
+        diagnostics = conn.execute(
+            """
+            SELECT feature_exclusions
+            FROM market_research.hmse_checkpoints
+            WHERE instrument=%s AND feature_version=%s AND methodology_version=%s
+                AND day BETWEEN %s AND %s
+            """,
+            (
+                symbol,
+                *VERSIONS,
+                start.astimezone(MOSCOW).date(),
+                (end - MINUTE).astimezone(MOSCOW).date(),
+            ),
+        ).fetchall()
+        excluded = Counter()
+        for row in diagnostics:
+            excluded.update(row["feature_exclusions"] or {})
+        return {
+            **source,
+            "features": feature,
+            "outcomes": outcome,
+            "feature_exclusions": dict(excluded),
+            "days_with_feature_diagnostics": sum(
+                row["feature_exclusions"] is not None for row in diagnostics
+            ),
+        }
 
     def flow(self, conn, symbol, start, end):
         if (
@@ -289,6 +316,7 @@ class Repository:
             }
             # 5m closes at midnight are assigned to the preceding day; none fall there
             # in the supported MOEX calendar. Per-day writes and checkpoint are atomic.
+            feature_exclusions = Counter()
             records = list(
                 build_features(
                     symbol,
@@ -297,6 +325,7 @@ class Repository:
                     start,
                     frame_stop,
                     self.flow(conn, symbol, start, frame_stop + MINUTE),
+                    feature_exclusions,
                 )
             )
             conn.execute(
@@ -362,11 +391,12 @@ class Repository:
             conn.execute(
                 """
                 INSERT INTO market_research.hmse_checkpoints
-                    (instrument,feature_version,methodology_version,day,source_rows,expected_rows,next_due)
-                VALUES (%s,%s,%s,%s,%s,%s,%s)
+                    (instrument,feature_version,methodology_version,day,source_rows,expected_rows,next_due,feature_exclusions)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
                 ON CONFLICT (instrument,feature_version,methodology_version,day) DO UPDATE SET
                     source_rows=excluded.source_rows, expected_rows=excluded.expected_rows,
-                    next_due=excluded.next_due, processed_at=now()
+                    next_due=excluded.next_due, feature_exclusions=excluded.feature_exclusions,
+                    processed_at=now()
                 """,
                 (
                     symbol,
@@ -375,6 +405,7 @@ class Repository:
                     sum(start <= t < stop for t in path.times),
                     path.calendar.count(start, min(stop, cutoff)),
                     min(pending, default=None),
+                    Jsonb(dict(feature_exclusions)),
                 ),
             )
         return True
@@ -388,13 +419,14 @@ class Repository:
             first = (last_at - TARGET_DEPTH).astimezone(MOSCOW).date()
             first = max(first, bound["first_at"].astimezone(MOSCOW).date())
             last_day = last_at.astimezone(MOSCOW).date()
+            report_start = (now - 90 * DAY).astimezone(MOSCOW).date()
             row = conn.execute(
                 """
                 SELECT d.day::date AS day
                 FROM generate_series(%s::date,%s::date,interval '1 day') AS d(day)
                 LEFT JOIN market_research.hmse_checkpoints c ON c.day=d.day::date
                      AND c.instrument=%s AND c.feature_version=%s AND c.methodology_version=%s
-                WHERE c.day IS NULL
+                WHERE c.day IS NULL OR c.feature_exclusions IS NULL
                    OR (c.next_due <= %s AND c.processed_at < now()-interval '10 minutes')
                    OR (c.processed_at < now()-interval '10 minutes' AND EXISTS (
                       SELECT 1 FROM candles
@@ -404,9 +436,22 @@ class Repository:
                          AND updated_at > c.processed_at
                    ))
                 ORDER BY CASE WHEN d.day::date=%s THEN 0
-                              WHEN c.day IS NULL THEN 1 ELSE 2 END, d.day LIMIT 1
+                              WHEN d.day::date >= %s AND
+                                   (c.day IS NULL OR c.feature_exclusions IS NULL) THEN 1
+                              WHEN d.day::date >= %s THEN 2
+                              ELSE 3 END, d.day LIMIT 1
                 """,
-                (first, last_day, symbol, *VERSIONS, last_at, symbol, last_day),
+                (
+                    first,
+                    last_day,
+                    symbol,
+                    *VERSIONS,
+                    last_at,
+                    symbol,
+                    last_day,
+                    report_start,
+                    report_start,
+                ),
             ).fetchone()
         return self.materialize(symbol, row["day"], now) if row else False
 
@@ -449,15 +494,27 @@ class Repository:
 async def worker(repository, symbols, runtime):
     while True:
         try:
-            runtime.update(status="RUNNING", error=None)
-            worked = False
-            for symbol in symbols:
-                worked |= await asyncio.to_thread(repository.advance, symbol, datetime.now(UTC))
-            runtime["status"] = "IDLE"
-            await asyncio.sleep(5 if worked else 120)
+            runtime.update(status="MIGRATING", error=None, sqlstate=None)
+            await asyncio.to_thread(repository.migrate)
+            while True:
+                runtime["status"] = "RUNNING"
+                worked = False
+                for symbol in symbols:
+                    worked |= await asyncio.to_thread(repository.advance, symbol, datetime.now(UTC))
+                runtime.update(
+                    status="BACKFILLING" if worked else "IDLE", last_run=datetime.now(UTC)
+                )
+                await asyncio.sleep(5 if worked else 120)
         except Exception as exc:
-            runtime.update(status="ERROR", error=type(exc).__name__)
-            LOG.warning("HMSE materialization failed (%s)", type(exc).__name__)
+            stage = runtime["status"]
+            state = getattr(exc, "sqlstate", None)
+            runtime.update(status="ERROR", error=type(exc).__name__, sqlstate=state)
+            LOG.error(
+                "HMSE materialization failed stage=%s class=%s sqlstate=%s",
+                stage,
+                type(exc).__name__,
+                state,
+            )
             await asyncio.sleep(60)
 
 

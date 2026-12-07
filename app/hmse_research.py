@@ -551,6 +551,7 @@ def run(repository, conn, request, cutoff, end):
 
     first = last = None
     observed = 0
+    exclusions = Counter()
     coverage = repository.coverage(conn, symbol, start, end)
     for row in repository.observations(conn, symbol, start, end):
         observed += 1
@@ -560,17 +561,23 @@ def run(repository, conn, request, cutoff, end):
         first = first or at
         last = at
         if exclude is not None and at >= exclude:
+            exclusions["CURRENT_REFERENCE"] += 1
             continue
         vector = row["features"]
         score, shared, absolute = similarity(target, vector, weights)
-        if request.mode == "SIMILARITY" and (
-            score is None or score < request.min_similarity or shared < request.min_feature_coverage
-        ):
-            continue
+        if request.mode == "SIMILARITY":
+            if score is None or shared < request.min_feature_coverage:
+                exclusions["INSUFFICIENT_SHARED_FEATURES"] += 1
+                continue
+            if score < request.min_similarity:
+                exclusions["BELOW_SIMILARITY_THRESHOLD"] += 1
+                continue
         for level in levels:
             if matches(vector, level.filters):
                 level.add(row, get_outcomes(row), cutoff, exclude, score, shared, absolute)
                 break  # Disjoint strict and widened cohorts.
+        else:
+            exclusions["FEATURE_FILTER"] += 1
     # Return widening stages only through the first cohort that reaches
     # the threshold for each requested horizon. Cohort statistics stay separate.
     selected_levels = []
@@ -627,8 +634,20 @@ def run(repository, conn, request, cutoff, end):
                 "episodes": [item[2] for item in sorted(level.top, reverse=True)],
             }
         )
+    filtered = sum(x.total for x in selected_levels)
+    reason = None
+    if not filtered:
+        if not bounds["first_at"]:
+            reason = "HMS_NO_MINUTE_SOURCE"
+        elif not observed:
+            reason = "HMS_NO_HISTORICAL_FEATURES"
+        elif not target and request.mode == "SIMILARITY":
+            reason = "HMS_NO_REFERENCE_FEATURES"
+        else:
+            reason = "HMS_NO_MATCHES"
     return {
-        "status": "COMPLETE" if any(x.total for x in selected_levels) else "DATA_UNAVAILABLE",
+        "status": "COMPLETE" if filtered else "DATA_UNAVAILABLE",
+        "reason_code": reason,
         "symbol": symbol,
         "mode": request.mode,
         "feature_mode": request.feature_mode,
@@ -640,6 +659,15 @@ def run(repository, conn, request, cutoff, end):
         "actual_depth_days": (last - first) / DAY if first and last else None,
         "observations": observed,
         "coverage": coverage,
+        "diagnostics": {
+            "features": observed,
+            "candidates": observed - exclusions["CURRENT_REFERENCE"],
+            "filtered": filtered,
+            "excluded_before_matching": {"CURRENT_REFERENCE": exclusions["CURRENT_REFERENCE"]},
+            "excluded_by_filter": {
+                reason: n for reason, n in exclusions.items() if reason != "CURRENT_REFERENCE"
+            },
+        },
         "feature_version": FEATURE_VERSION,
         "methodology_version": OUTCOME_VERSION,
         "effective_weights": weights,

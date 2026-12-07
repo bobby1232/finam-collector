@@ -1,0 +1,12 @@
+{% macro funnel(stages) %}
+<h3>Диагностика исторической выборки</h3>
+<table class="metrics">
+  <thead><tr><th>Этап</th><th>Записей</th><th>Причины исключения</th></tr></thead>
+  <tbody>
+  {% for title, count, reasons in stages %}
+  <tr><td>{{ title }}</td><td>{{ count if count is defined and count is not none else '—' }}</td>
+    <td>{% for code, n in (reasons or {}).items() if n %}{{ code }} ({{ n }}){% if not loop.last %}<br>{% endif %}{% else %}—{% endfor %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endmacro %}

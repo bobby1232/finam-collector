@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 
 from telegram_signals import report_service
@@ -122,3 +123,31 @@ async def test_hms_uses_continuous_history_even_when_hsv_rejects(worker, monkeyp
     report = png.await_args.args[0]
     assert report.historical_validation["reason_code"] == "INVALID_PLAN_GEOMETRY"
     assert report.historical_similarity["status"] == "COMPLETE"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("http_status", "reason"),
+    [
+        (401, "HMS_BACKEND_UNAUTHORIZED"),
+        (404, "HMS_ROUTE_OR_RESULT_NOT_FOUND"),
+        (503, "HMS_BACKEND_UNAVAILABLE"),
+    ],
+)
+async def test_hms_reports_exact_transport_failure(
+    worker, monkeypatch, caplog, http_status, reason
+):
+    bot, _, png, _ = worker
+    service = bot.reports
+    service.config = replace(service.config, hms_enabled=True)
+    token = "public-fixture-" + "0" * 24
+    monkeypatch.setenv("RESEARCH_API_TOKEN", token)
+    request = httpx.Request("POST", "http://collector.test/api/research/market-similarity")
+    response = httpx.Response(http_status, request=request)
+    service.collector.client.post.return_value = response
+    await service.send(ADMIN, SYMBOL)
+    result = png.await_args.args[0].historical_similarity
+    assert result["reason_code"] == reason
+    assert result["http_status"] == http_status
+    assert reason in caplog.text
+    assert token not in caplog.text

@@ -7,6 +7,7 @@ import logging
 from collections import deque
 from datetime import UTC, datetime
 from time import monotonic
+from traceback import extract_tb
 from uuid import uuid4
 
 import psycopg
@@ -101,12 +102,43 @@ class Jobs:
                     raise ValueError("Result too large; request fewer horizons or barriers")
             job.update(status="COMPLETE", result=result)
         except psycopg.errors.UndefinedTable:
-            job.update(status="DATA_UNAVAILABLE", detail="Historical market store is not installed")
+            LOG.error(
+                "HMSE research failed research_id=%s reason=HMS_STORE_UNINSTALLED sqlstate=42P01",
+                identifier,
+            )
+            job.update(
+                status="DATA_UNAVAILABLE",
+                reason_code="HMS_STORE_UNINSTALLED",
+                detail="Historical market store is not installed",
+            )
         except ValueError as exc:
-            job.update(status="FAILED", detail=str(exc))
+            LOG.warning(
+                "HMSE research failed research_id=%s reason=HMS_INVALID_RESEARCH detail=%s",
+                identifier,
+                exc,
+            )
+            job.update(status="FAILED", reason_code="HMS_INVALID_RESEARCH", detail=str(exc))
         except Exception as exc:
-            LOG.warning("HMSE research failed (%s)", type(exc).__name__)
-            job.update(status="FAILED", detail="HMSE data or calculation unavailable")
+            state = getattr(exc, "sqlstate", None)
+            reason = "HMS_RESEARCH_ERROR"
+            if state == "57014":
+                reason = "HMS_DATABASE_TIMEOUT"
+            elif state in {"42703", "42804", "42883"}:
+                reason = "HMS_SCHEMA_INCOMPATIBLE"
+            elif isinstance(exc, psycopg.OperationalError):
+                reason = "HMS_DATABASE_UNAVAILABLE"
+            frames = [(frame.name, frame.lineno) for frame in extract_tb(exc.__traceback__)]
+            LOG.error(
+                "HMSE research failed research_id=%s reason=%s class=%s sqlstate=%s frames=%s",
+                identifier,
+                reason,
+                type(exc).__name__,
+                state,
+                frames,
+            )
+            job.update(
+                status="FAILED", reason_code=reason, detail="HMSE data or calculation unavailable"
+            )
         finally:
             self.active = None
             if job["status"] != "COMPLETE":
@@ -120,7 +152,7 @@ class Jobs:
             raise HTTPException(404, "Research result unavailable")
         return {
             "research_id": identifier,
-            **{k: job[k] for k in ("status", "result", "detail") if k in job},
+            **{k: job[k] for k in ("status", "result", "detail", "reason_code") if k in job},
         }
 
 

@@ -107,9 +107,16 @@ def test_real_postgres_replay_and_90_days():
     )
     assert result["observations"] > 500
     assert result["coverage"]["candles"]["observed_minutes"] > 500
+    diagnostic = result["diagnostics"]
+    assert diagnostic["features"] == result["observations"]
+    assert diagnostic["candidates"] == diagnostic["features"] - 1
+    assert diagnostic["filtered"] == result["levels"][0]["matches"] > 0
+    assert result["coverage"]["days_with_feature_diagnostics"] > 0
     assert result["actual_depth_days"] > 80
     assert result["reference"]["closed_at"].minute == 15
     reference = result["reference"]["features"]
+    for key in ("rsi14_5m", "ema20", "ema50", "atr14", "volume", "relative_volume_20"):
+        assert reference[key] > 0
     assert reference["delta"] == 5
     assert reference["cumulative_delta"] == 5
     assert reference["oi_delta_pct"] == pytest.approx(2)
