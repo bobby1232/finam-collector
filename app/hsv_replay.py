@@ -21,6 +21,7 @@ from telegram_signals.hsv import (
 )
 from telegram_signals.reports.market import build_report
 from telegram_signals.reports.schema import Candle, PremiumSnapshot
+from telegram_signals.report_config import historical_lookback_days
 from telegram_signals.rules import metrics
 
 from .chart_sessions import MOSCOW
@@ -59,7 +60,10 @@ CREATE TABLE IF NOT EXISTS historical_validation.replay_days (
 ALTER TABLE historical_validation.signals ADD COLUMN IF NOT EXISTS outcome_reason text;
 ALTER TABLE historical_validation.replay_days ADD COLUMN IF NOT EXISTS diagnostics jsonb;
 """
-LOOKBACK = timedelta(days=90)
+def lookback() -> timedelta:
+    return timedelta(days=historical_lookback_days())
+
+
 WARMUP = timedelta(days=60)
 FORWARD_BUFFER = timedelta(days=14)
 
@@ -265,7 +269,7 @@ class ReplayRepository:
 
     def advance(self, symbol, now):
         """One day per pass; atomic replacement, restart-safe checkpoint."""
-        earliest = (now - LOOKBACK).date()
+        earliest = (now - lookback()).date()
         latest = mature_day(symbol, now)
         if latest is None or latest < earliest:
             return False
@@ -400,7 +404,7 @@ class ReplayRepository:
                 (
                     symbol,
                     VERSION,
-                    (as_of - LOOKBACK).astimezone(UTC).date(),
+                    (as_of - lookback()).astimezone(UTC).date(),
                     as_of.astimezone(UTC).date(),
                 ),
             ).fetchone()
@@ -413,7 +417,7 @@ class ReplayRepository:
                 (
                     symbol,
                     VERSION,
-                    (as_of - LOOKBACK).astimezone(UTC).date(),
+                    (as_of - lookback()).astimezone(UTC).date(),
                     as_of.astimezone(UTC).date(),
                 ),
             ).fetchall()
@@ -431,16 +435,17 @@ class ReplayRepository:
                 FROM candles WHERE ticker=%s AND timeframe='TIME_FRAME_M1'
                     AND ts >= %s AND ts < %s
                 """,
-                (symbol, as_of - LOOKBACK, as_of.replace(second=0, microsecond=0)),
+                (symbol, as_of - lookback(), as_of.replace(second=0, microsecond=0)),
             ).fetchone()
             scenarios = conn.execute(
                 """
                 SELECT count(*) AS total,
+                       count(*) FILTER (WHERE outcome IS NOT NULL) AS with_outcome,
                        count(*) FILTER (WHERE outcome_available_at > %s) AS immature
                 FROM historical_validation.signals
                 WHERE symbol=%s AND version=%s AND signal_at >= %s AND signal_at < %s
                 """,
-                (as_of, symbol, VERSION, as_of - LOOKBACK, as_of),
+                (as_of, symbol, VERSION, as_of - lookback(), as_of),
             ).fetchone()
             rows = conn.execute(
                 """
@@ -451,7 +456,7 @@ class ReplayRepository:
                   AND profile->>'side'=%s AND profile->>'status'=%s
                 ORDER BY signal_at
                 """,
-                (symbol, VERSION, as_of - LOOKBACK, as_of, as_of, side, status),
+                (symbol, VERSION, as_of - lookback(), as_of, as_of, side, status),
             ).fetchall()
             reason = None
             if not rows and not coverage["minutes"]:
@@ -484,12 +489,30 @@ class ReplayRepository:
             "rows": rows,
             "reason_code": reason,
             "diagnostics": {
+                "requested_period_days": historical_lookback_days(),
+                "actual_first_day": coverage["first_day"].isoformat()
+                if coverage["first_day"]
+                else None,
+                "actual_last_day": coverage["last_day"].isoformat()
+                if coverage["last_day"]
+                else None,
+                "days_with_quotes": coverage["days_with_candles"],
+                "readiness_percent": round(
+                    min(
+                        100.0,
+                        100.0
+                        * coverage["days"]
+                        / max(1, historical_lookback_days()),
+                    ),
+                    1,
+                ),
                 "source": inventory,
                 "cadence": cadence,
                 "features": calculated
                 if all(row["diagnostics"] is not None for row in day_rows)
                 else None,
                 "scenarios": scenarios["total"],
+                "outcomes_computed": scenarios["with_outcome"],
                 "scope_candidates": len(rows),
                 "excluded_during_replay": dict(replay_exclusions),
                 "excluded_before_matching": {

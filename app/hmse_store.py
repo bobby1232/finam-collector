@@ -14,6 +14,8 @@ from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from telegram_signals.report_config import historical_lookback_days
+
 from . import flow_history
 from .chart_sessions import MOSCOW, midnight
 from .db import Database
@@ -33,7 +35,7 @@ FEATURE_VERSION = "hmse-features-v1"
 OUTCOME_VERSION = "hmse-outcomes-v1"
 SCHEMA = Path(__file__).with_name("migrations") / "001_historical_market_similarity.sql"
 M1 = "TIME_FRAME_M1"
-TARGET_DEPTH = timedelta(days=365)
+TARGET_DEPTH = timedelta(days=historical_lookback_days())
 PATH_DAYS = 28
 VERSIONS = (FEATURE_VERSION, OUTCOME_VERSION)
 

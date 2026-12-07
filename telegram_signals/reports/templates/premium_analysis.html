@@ -142,9 +142,9 @@
     <small>Запрос {{ hsv.request_id }}{% if hsv.elapsed_ms is defined %} · {{ hsv.elapsed_ms }} мс{% endif %}</small>
     {% endif %}
     {% if hsv.count is defined %}
-    <p>Период поиска: 90 дней · Кандидатов: {{ hsv.candidates }} · Валидных: {{ hsv.count }}</p>
+    <p>Период поиска: {{ hsv.diagnostics.requested_period_days|default(365) }} дней · Кандидатов: {{ hsv.candidates }} · Валидных: {{ hsv.count }}</p>
     {% endif %}
-    {% if hsv.coverage is defined %}<p>Обработано дней: {{ hsv.coverage.days }} · {{ hsv.coverage.first_day }} — {{ hsv.coverage.last_day }}</p>{% endif %}
+    {% if hsv.coverage is defined %}<p>Обработано дней: {{ hsv.coverage.days }}{% if hsv.diagnostics.days_with_quotes is defined %} (с котировками: {{ hsv.diagnostics.days_with_quotes }}){% endif %} · {{ hsv.coverage.first_day }} — {{ hsv.coverage.last_day }}{% if hsv.diagnostics.readiness_percent is defined %} · Готовность витрины: {{ hsv.diagnostics.readiness_percent }}%{% endif %}</p>{% endif %}
     {% if hsv.worker %}<p>Market Replay · {{ hsv.worker.status }}{% if hsv.worker.reason_code %} · {{ hsv.worker.reason_code }}{% endif %}</p>{% endif %}
     {% if hsv.diagnostics is defined %}
     {% from 'history_diagnostics.html' import funnel %}

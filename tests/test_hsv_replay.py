@@ -104,12 +104,15 @@ def test_replay_materializes_from_postgres_and_exposes_funnel(monkeypatch):
     db.init_schema()
     repository = ReplayRepository(db)
     repository.init()
+    with psycopg.connect(url) as conn:
+        conn.execute("DELETE FROM historical_validation.replay_days WHERE symbol='SI@CONT'")
+        conn.execute("DELETE FROM historical_validation.signals WHERE symbol='SI@CONT'")
     seed(db, date(2025, 11, 3), date(2025, 11, 24))
     as_of = datetime(2025, 11, 25, 16, tzinfo=UTC)
     processed = 0
     while repository.advance("SI@CONT", as_of):
         processed += 1
-        assert processed <= 90
+        assert processed <= 22  # seeded days 2025-11-03..24
     assert processed > 0
 
     monkeypatch.setattr(main, "DATABASE_URL", url)
@@ -130,3 +133,102 @@ def test_replay_materializes_from_postgres_and_exposes_funnel(monkeypatch):
     assert diagnostics["scenarios"] == (
         len(data["rows"]) + sum(diagnostics["excluded_before_matching"].values())
     )
+    assert diagnostics["requested_period_days"] == 365
+    assert diagnostics["actual_first_day"] is not None
+    assert diagnostics["days_with_quotes"] == data["coverage"]["days_with_candles"]
+    assert 0 < diagnostics["readiness_percent"] <= 100
+    assert diagnostics["outcomes_computed"] >= 1
+
+
+def test_lookback_window_is_configurable(monkeypatch):
+    from app.hsv_replay import lookback
+    from telegram_signals.report_config import historical_lookback_days
+
+    monkeypatch.delenv("HISTORICAL_LOOKBACK_DAYS", raising=False)
+    assert historical_lookback_days() == 365
+    assert lookback() == timedelta(days=365)
+    monkeypatch.setenv("HISTORICAL_LOOKBACK_DAYS", "180")
+    assert historical_lookback_days() == 180
+    assert lookback() == timedelta(days=180)
+    monkeypatch.setenv("HISTORICAL_LOOKBACK_DAYS", "29")
+    with pytest.raises(ValueError):
+        historical_lookback_days()
+    monkeypatch.setenv("HISTORICAL_LOOKBACK_DAYS", "not-a-number")
+    with pytest.raises(ValueError):
+        historical_lookback_days()
+
+
+def test_reconstruct_requires_indicator_warmup():
+    from app.hsv_replay import reconstruct
+
+    now = datetime(2026, 12, 1, 10, 1, tzinfo=UTC)
+    short = {
+        frame: [
+            {
+                "timestamp": now - timedelta(minutes=5 * i),
+                "open": 1.0,
+                "high": 1.0,
+                "low": 1.0,
+                "close": 1.0,
+                "volume": 1.0,
+                "minute_count": 5,
+                "first_minute": now - timedelta(minutes=5 * i),
+            }
+            for i in range(199)
+        ]
+        for frame in ("5m", "15m", "1h")
+    }
+    minute = {"timestamp": now, "close": 1.0, "valid_ohlc": True, "contract": "SiZ6@RTSX"}
+    assert reconstruct("SI@CONT", now, short, minute) is None
+
+
+def test_contract_for_keeps_continuous_history_labelled():
+    from app.hmse_features import contract_for
+
+    assert contract_for("SI@CONT", {"contract": "SiZ6@RTSX"}) == "SiZ6@RTSX"
+    assert contract_for("SiZ6@RTSX", {"contract": None}) == "SiZ6@RTSX"
+    assert contract_for("SI@CONT", {"contract": None}) is None
+
+
+def test_replay_day_tolerates_day_without_quotes():
+    from app.hsv_replay import replay_day
+
+    day = date(2026, 1, 3)
+    rows, diagnostics = replay_day(
+        "SI@CONT",
+        day,
+        {frame: [] for frame in ("5m", "15m", "1h")},
+        [],
+        datetime(2026, 1, 5, 12, tzinfo=UTC),
+    )
+    assert rows == []
+    assert diagnostics == {"excluded": {}}  # no observations on a day without quotes
+
+
+def test_replay_resume_is_restart_safe():
+    url = os.getenv("CHART_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set CHART_TEST_DATABASE_URL to an isolated PostgreSQL database")
+    db = Database(url)
+    db.init_schema()
+    ReplayRepository(db).init()
+    with psycopg.connect(url) as conn:
+        conn.execute("DELETE FROM historical_validation.replay_days WHERE symbol='SI@CONT'")
+        conn.execute("DELETE FROM historical_validation.signals WHERE symbol='SI@CONT'")
+    seed(db, date(2025, 11, 3), date(2025, 11, 24))
+    as_of = datetime(2025, 11, 25, 16, tzinfo=UTC)
+    partial = ReplayRepository(Database(url))
+    processed = 0
+    while processed < 3 and partial.advance("SI@CONT", as_of):
+        processed += 1
+    resumed = ReplayRepository(Database(url))
+    while resumed.advance("SI@CONT", as_of):
+        processed += 1
+    assert processed > 0
+    with psycopg.connect(url) as conn:
+        days, total = conn.execute(
+            "SELECT count(DISTINCT day), count(*) FROM historical_validation.replay_days "
+            "WHERE symbol='SI@CONT'"
+        ).fetchone()
+    assert (days, total) == (processed, processed)
+    assert not ReplayRepository(Database(url)).advance("SI@CONT", as_of)
