@@ -239,3 +239,41 @@ async def test_worker_preserves_safe_reason(waiting_long, http_status, body, rea
     if http_status >= 400:
         assert result["http_status"] == http_status
         assert result["request_id"] in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_validate_history_lookback_uses_configured_window(waiting_long, monkeypatch):
+    snapshot, report = waiting_long
+    profile, _ = fingerprint_with_reason(snapshot, report)
+    recent = {**profile, "time": (NOW - timedelta(days=50)).isoformat()}
+    stale = {**profile, "time": (NOW - timedelta(days=200)).isoformat()}
+
+    def upstream(rows):
+        payload = Mock()
+        payload.json.return_value = {
+            "version": VERSION,
+            "symbol": "SI@CONT",
+            "coverage": {"days": len(rows), "days_with_candles": len(rows)},
+            "rows": rows,
+        }
+        return SimpleNamespace(client=SimpleNamespace(get=AsyncMock(return_value=payload)))
+
+    def row(historical):
+        return {
+            "profile": historical,
+            "outcome": None,
+            "outcome_available_at": (NOW - timedelta(days=1)).isoformat(),
+            "outcome_reason": None,
+        }
+
+    monkeypatch.delenv("HISTORICAL_LOOKBACK_DAYS", raising=False)
+    service = PremiumReports(None, upstream([row(stale), row(recent)]), None, None, None)
+    result = await service.validate_history(snapshot, report)
+    assert result["diagnostics"]["filtered"] == 2
+    assert "OUTSIDE_LOOKBACK" not in result["diagnostics"]["excluded_by_filter"]
+
+    monkeypatch.setenv("HISTORICAL_LOOKBACK_DAYS", "30")
+    service = PremiumReports(None, upstream([row(stale), row(recent)]), None, None, None)
+    result = await service.validate_history(snapshot, report)
+    assert result["diagnostics"]["filtered"] == 1
+    assert result["diagnostics"]["excluded_by_filter"]["OUTSIDE_LOOKBACK"] == 1

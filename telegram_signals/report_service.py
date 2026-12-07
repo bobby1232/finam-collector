@@ -29,7 +29,7 @@ from .hsv import (
     summarize,
 )
 from .recommendation import TradeTerms
-from .report_config import ReportConfig
+from .report_config import ReportConfig, historical_lookback_days
 from .reports.market import build_report, fetch_premium_snapshot
 from .reports.renderer import STATUS_LABELS, number, render_pdf, render_png
 from .reports.schema import PremiumReport, PremiumSnapshot, PremiumTerms
@@ -154,7 +154,11 @@ class PremiumReports:
             historical = row["profile"]
             at = parse_timestamp(historical["time"])
             end = parse_timestamp(row["outcome_available_at"])
-            if not snapshot.generated_at - timedelta(days=90) <= at < snapshot.generated_at:
+            if (
+                not snapshot.generated_at - timedelta(days=historical_lookback_days())
+                <= at
+                < snapshot.generated_at
+            ):
                 excluded_by_filter["OUTSIDE_LOOKBACK"] += 1
                 continue
             if end > snapshot.generated_at:

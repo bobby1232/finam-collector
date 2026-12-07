@@ -26,6 +26,11 @@ def bounded(name: str, default: str, convert, low, high):
         raise ValueError(f"{name}: значение должно быть от {low} до {high}") from None
 
 
+def historical_lookback_days(name: str = "HISTORICAL_LOOKBACK_DAYS") -> int:
+    """Single lookback window for HSV/HMS replay, APIs and the Premium report."""
+    return int(bounded(name, "365", int, 30, 3650))
+
+
 @dataclass(frozen=True)
 class ReportConfig:
     width: int = 1080

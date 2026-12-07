@@ -10,6 +10,7 @@ from psycopg.types.json import Jsonb
 
 from .chart_sessions import MOSCOW, midnight
 from .decision import parse_book_levels
+from telegram_signals.report_config import historical_lookback_days
 
 LOG = logging.getLogger(__name__)
 SCHEMA = """
@@ -210,7 +211,7 @@ def advance(db, symbol, now):
             "SELECT through_at FROM market_quality.checkpoints WHERE ticker=%s AND version=%s",
             (symbol, VERSION),
         ).fetchone()
-    start = row["through_at"] if row else end - timedelta(days=90)
+    start = row["through_at"] if row else end - timedelta(days=historical_lookback_days())
     if start >= end:
         return False
     return materialize(db, symbol, start, min(end, start + timedelta(hours=6)))
