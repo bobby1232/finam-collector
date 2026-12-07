@@ -15,6 +15,11 @@
 
 - Ветка ai/market-quality-retention: default стакана 365 дней, read-only фактическое покрытие и объём таблиц, минутная витрина market_quality с checkpoint. ENV production не изменён. UI, сверка пропусков и HSV integration остаются открытыми.
 
+### HSV — условный вход и сессионный replay
+
+- Ветка `ai/hsv-conditional-entry`. WAIT → LONG валидируется относительно планового входа. Replay v3 использует 600 ожидаемых торговых минут и фактический контракт из `SI@CONT`. Масштаб и выкладка отслеживаются через `ai-dev handoff finam hsv-conditional-entry`.
+- Методология и диагностика отказов — в [документации HSV](docs/HSV.md).
+
 ### HSV — PostgreSQL replay
 
 - `ai/hsv-statistical-audit`: v2 исправляет начало окна исхода, исключение по качеству после выбора непересекающихся окон, добавляет номинальные интервалы Уилсона. Production и CI новой версии не проверены.

@@ -37,7 +37,7 @@ from .moex import MOSCOW, MoexClient
 from .orderbook import collect_orderbooks
 from .analysis import build_si_analysis, build_technical_snapshot, build_si_extended_snapshot
 from .decision import build_si_entry_decision
-from .hsv_replay import ReplayRepository, replay_loop
+from .hsv_replay import HISTORY_SYMBOL, ReplayRepository, replay_loop
 from .hmse_api import router as hmse_router
 from .hmse_store import Repository as HMSERepository, worker as hmse_worker
 
@@ -448,7 +448,7 @@ async def lifespan(app: FastAPI):
     if os.getenv("HSV_REPLAY_ENABLED", "true").lower() in {"true", "1"}:
         hsv_symbols = tuple(
             x.symbol for x in INSTRUMENTS
-            if x.timeframe == "TIME_FRAME_M1" and x.symbol == SI_CURRENT_CONTRACT
+            if x.timeframe == "TIME_FRAME_M1" and x.symbol == HISTORY_SYMBOL
         )
         if hsv_symbols:
             tasks.append(asyncio.create_task(replay_loop(db, hsv_symbols)))
@@ -543,7 +543,7 @@ def backfill_status():
 
 @app.get("/api/hsv/candidates")
 async def hsv_candidates(symbol: str, side: str, status: str, as_of: datetime):
-    if symbol != SI_CURRENT_CONTRACT or side not in {"LONG", "SHORT"}:
+    if symbol not in {SI_CURRENT_CONTRACT, HISTORY_SYMBOL} or side not in {"LONG", "SHORT"}:
         raise HTTPException(422, "Unsupported HSV instrument or side")
     if status not in {"WAIT", "LONG ZONE NEAR", "SHORT ZONE NEAR", "ENTRY CONFIRMED"}:
         raise HTTPException(422, "Unsupported HSV status")
@@ -551,7 +551,7 @@ async def hsv_candidates(symbol: str, side: str, status: str, as_of: datetime):
         raise HTTPException(422, "Invalid HSV as_of")
     try:
         return await asyncio.to_thread(
-            ReplayRepository(Database(DATABASE_URL)).candidates, symbol, side, status, as_of
+            ReplayRepository(Database(DATABASE_URL)).candidates, HISTORY_SYMBOL, side, status, as_of
         )
     except Exception:
         raise HTTPException(503, "HSV replay data unavailable") from None

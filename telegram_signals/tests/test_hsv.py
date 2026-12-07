@@ -1,37 +1,180 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
-from telegram_signals.hsv import outcome, similarity, summarize, wilson_interval
+import pytest
+
+from telegram_signals.hsv import (
+    VERSION,
+    fingerprint,
+    fingerprint_with_reason,
+    outcome,
+    similarity,
+    summarize,
+    wilson_interval,
+)
+from telegram_signals.report_service import PremiumReports
+from telegram_signals.reports.market import make_trade
+from telegram_signals.reports.schema import PremiumSnapshot, PremiumTerms, Scenario
+
+NOW = datetime(2026, 12, 7, 12, 43, tzinfo=UTC)
+MINUTE = timedelta(minutes=1)
+SYMBOL = "SiZ6@RTSX"
 
 
-def test_similarity_requires_same_status():
-    features = {str(i): 1.0 for i in range(10)}
-    profile = dict(
-        symbol="SiZ6@RTSX", status="WAIT", side="LONG", methodology="v4", features=features
+@pytest.fixture
+def waiting_long():
+    indicators = {
+        frame: {"atr14": 156, "rsi14": 54, "ema20": 83230, "ema50": 83200, "ema200": 83130}
+        for frame in ("5m", "15m", "1h")
+    }
+    snapshot = PremiumSnapshot(SYMBOL, NOW, NOW - MINUTE, 83368, {}, indicators)
+    zone = Scenario(82820, 82888, 82732, 83044, 83200, "")
+    trade = make_trade(snapshot, zone, "LONG", PremiumTerms())
+    report = SimpleNamespace(
+        status="WAIT", side="LONG", freshness="Свежие", trade=trade, methodology="v4"
     )
-    assert similarity(profile, profile) == 1
-    assert similarity(profile, {**profile, "status": "ENTRY CONFIRMED"}) is None
+    return snapshot, report
 
 
-def test_missing_future_is_not_timeout():
-    now = datetime(2026, 12, 1, tzinfo=UTC)
-    profile = {"time": now.isoformat(), "side": "LONG", "tp1": 110, "tp2": 120, "stop": 90}
-    assert outcome(profile, [], now + timedelta(hours=12)) is None
+def test_similarity_requires_same_status(waiting_long):
+    snapshot, report = waiting_long
+    profile = fingerprint(snapshot, report)
+    assert profile["price"] == 83368
+    assert (profile["entry"], profile["stop"], profile["tp1"], profile["tp2"]) == (
+        82888,
+        82732,
+        83044,
+        83200,
+    )
+    historical = {**profile, "symbol": "SI@CONT"}
+    assert similarity(profile, historical) == 1
+    assert similarity(profile, {**historical, "status": "ENTRY CONFIRMED"}) is None
+
+
+@pytest.mark.asyncio
+async def test_control_wait_long_requests_continuous_history(waiting_long):
+    snapshot, report = waiting_long
+    upstream = Mock()
+    upstream.json.return_value = {
+        "version": VERSION,
+        "symbol": "SI@CONT",
+        "coverage": {"days": 0},
+        "rows": [],
+    }
+    get = AsyncMock(return_value=upstream)
+    service = PremiumReports(
+        None, SimpleNamespace(client=SimpleNamespace(get=get)), None, None, None
+    )
+    result = await service.validate_history(snapshot, report)
+    get.assert_awaited_once_with(
+        "/api/hsv/candidates",
+        params={
+            "symbol": "SI@CONT",
+            "side": "LONG",
+            "status": "WAIT",
+            "as_of": NOW.isoformat(),
+        },
+    )
+    assert result["reason_code"] == "NO_REPLAY_COVERAGE"
+    assert result["status"] == "INSUFFICIENT_SAMPLE"
+    report.trade = replace(report.trade, entry=82700)
+    result = await service.validate_history(snapshot, report)
+    assert result["reason_code"] == "INVALID_PLAN_GEOMETRY"
+    assert get.await_count == 1
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "code"),
+    [
+        ("is_demo", True, "DEMO_SNAPSHOT"),
+        ("symbol", "OTHER@RTSX", "UNSUPPORTED_INSTRUMENT"),
+        ("price", 0, "INVALID_MARKET_PRICE"),
+        ("indicators", {}, "INVALID_ATR15M"),
+        ("status", "SCENARIO INVALIDATED", "UNSUPPORTED_SCENARIO_STATUS"),
+        ("side", None, "MISSING_OR_INVALID_SIDE"),
+        ("trade", None, "MISSING_TRADE_PLAN"),
+        ("freshness", "Устарели", "STALE_MARKET_DATA"),
+    ],
+)
+def test_unavailable_reason(waiting_long, field, value, code):
+    snapshot, report = waiting_long
+    if hasattr(snapshot, field):
+        snapshot = replace(snapshot, **{field: value})
+    else:
+        setattr(report, field, value)
+    assert fingerprint_with_reason(snapshot, report) == (None, code)
+
+
+def future(start, price, count=600):
+    stamps = [start + i * MINUTE for i in range(count)]
+    bars = [
+        {
+            "timestamp": stamp,
+            "open": price,
+            "high": price + 1,
+            "low": price - 1,
+            "close": price,
+            "contract": SYMBOL,
+        }
+        for stamp in stamps
+    ]
+    return stamps, bars
+
+
+def test_missing_future_is_not_timeout(waiting_long):
+    stamps, _ = future(NOW, 83368)
+    assert outcome(fingerprint(*waiting_long), [], NOW + timedelta(hours=12), stamps) is None
     assert summarize([])["status"] == "INSUFFICIENT_SAMPLE"
     assert summarize([])["horizons"][0]["tp1"] is None
 
 
-def test_outcome_starts_at_exact_signal_minute():
-    now = datetime(2026, 12, 1, tzinfo=UTC)
-    profile = {"time": now.isoformat(), "side": "LONG", "tp1": 110, "tp2": 120, "stop": 90}
-    bars = [
-        {"timestamp": (now + timedelta(minutes=i)).isoformat(), "high": 105, "low": 95}
-        for i in range(600)
-    ]
-    bars[0]["high"] = 121
-    result = outcome(profile, bars, now + timedelta(hours=10))
-    assert result == {"tp1": 1, "tp2": 1, "sl": None}
-    bars[0]["low"] = 89
-    assert outcome(profile, bars, now + timedelta(hours=10)) is None
+def test_confirmed_outcome_starts_at_exact_signal_minute(waiting_long):
+    profile = {**fingerprint(*waiting_long), "conditional": False}
+    stamps, bars = future(NOW, 82900)
+    bars[0]["high"] = 83300
+    result = outcome(profile, bars, NOW + timedelta(hours=10), stamps)
+    assert result == {"tp1": 1, "tp2": 1, "sl": None, "activation": "ENTERED", "entry_at": 0}
+    bars[0]["low"] = 82700
+    assert outcome(profile, bars, NOW + timedelta(hours=10), stamps) is None
+
+
+def test_wait_ignores_targets_before_zone_and_after_confirmation_precedes_entry(waiting_long):
+    profile = {**fingerprint(*waiting_long), "actual_contract": SYMBOL}
+    start = NOW.replace(minute=45)
+    stamps, bars = future(start, 82900)
+    bars[0]["high"] = 83368  # Early TP2 while the setup is still pending.
+    no_entry = outcome(profile, bars, stamps[-1] + MINUTE, stamps)
+    assert no_entry == {
+        "tp1": None,
+        "tp2": None,
+        "sl": None,
+        "activation": "NO_CONFIRMATION",
+        "entry_at": None,
+    }
+    assert summarize([{**no_entry, "similarity": 1}])["distribution"]["No entry"] == 1
+    bars[5]["low"] = 82855
+    bars[14].update(close=82930, high=83350)  # Closing candle confirms, its high is pre-entry.
+    bars[16]["high"] = 83220
+    result = outcome(profile, bars, stamps[-1] + MINUTE, stamps)
+    assert result == {"tp1": 17, "tp2": 17, "sl": None, "activation": "ENTERED", "entry_at": 16}
+    bars[15].update(open=83100, high=83110)
+    skipped = outcome(profile, bars, stamps[-1] + MINUTE, stamps)
+    assert skipped["activation"] == "ENTRY_OUTSIDE_RANGE"
+    assert skipped["tp1"] is None
+    bars[15]["contract"] = "SiH7@RTSX"
+    assert outcome(profile, bars, stamps[-1] + MINUTE, stamps) is None
+
+
+def test_stop_before_confirmation_is_invalidation_not_trade_loss(waiting_long):
+    profile = fingerprint(*waiting_long)
+    stamps, bars = future(NOW.replace(minute=45), 82900)
+    bars[14].update(low=82699, close=82701)
+    result = outcome(profile, bars, stamps[-1] + MINUTE, stamps)
+    assert result["activation"] == "INVALIDATED_BEFORE_ENTRY"
+    assert result["entry_at"] is None
+    assert result["sl"] is None
 
 
 def test_wilson_interval_and_counts():

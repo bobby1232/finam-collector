@@ -10,11 +10,12 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from finam_mcp.analytics import INTERVAL_SECONDS
-from telegram_signals.hsv import HORIZONS, VERSION, fingerprint, outcome
+from telegram_signals.hsv import HISTORY_SYMBOL, HORIZONS, MINUTE, VERSION, fingerprint, outcome
 from telegram_signals.reports.market import build_report
 from telegram_signals.reports.schema import Candle, PremiumSnapshot
 from telegram_signals.rules import metrics
 
+from .chart_sessions import MOSCOW
 from .decision import (
     BIAS_THRESHOLD,
     SCORE_NEUTRAL,
@@ -22,6 +23,7 @@ from .decision import (
     evaluate_candle_factors,
     evaluate_order_flow_factors,
 )
+from .hmse_features import Calendar
 
 LOG = logging.getLogger(__name__)
 SCHEMA = """
@@ -49,7 +51,7 @@ CREATE TABLE IF NOT EXISTS historical_validation.replay_days (
 """
 LOOKBACK = timedelta(days=90)
 WARMUP = timedelta(days=60)
-HORIZON = timedelta(minutes=HORIZONS[-1] + 1)
+FORWARD_BUFFER = timedelta(days=14)
 
 
 def midnight(day):
@@ -66,12 +68,22 @@ def clean(row):
     }
 
 
-def frames_at(frames, stamps, now):
+def frames_at(frames, stamps, now, contract=None):
     result = {}
     for frame, rows in frames.items():
         width = timedelta(seconds=INTERVAL_SECONDS[frame])
         end = bisect_left(stamps[frame], now - width + timedelta(microseconds=1))
-        result[frame] = rows[max(0, end - 500):end]
+        window = rows[max(0, end - 500) : end]
+        if contract is not None:
+            first = len(window)
+            while (
+                first
+                and window[first - 1]["contract"] == contract
+                and window[first - 1]["valid_ohlc"]
+            ):
+                first -= 1
+            window = window[first:]
+        result[frame] = window
     return result
 
 
@@ -105,9 +117,37 @@ def reconstruct(symbol, now, rows, minute):
         for frame, bars in rows.items()
     }
     return PremiumSnapshot(
-        symbol, now, minute["timestamp"], minute["close"], candles, values,
-        tick_size=1, rub_per_point=1, engine_action=action, symbol_error=False,
+        symbol,
+        now,
+        minute["timestamp"],
+        minute["close"],
+        candles,
+        values,
+        tick_size=1,
+        rub_per_point=1,
+        engine_action=action,
+        symbol_error=False,
         quote_source=minute.get("source"),
+    )
+
+
+def trading_minutes(symbol, start, end):
+    calendar = Calendar(symbol, start.astimezone(MOSCOW).date(), end.astimezone(MOSCOW).date())
+    return [
+        left + offset * MINUTE
+        for left, right in zip(calendar.starts, calendar.ends, strict=True)
+        for offset in range((right - left) // MINUTE)
+        if start <= left + offset * MINUTE < end
+    ]
+
+
+def mature_day(symbol, now):
+    # Only checkpoint days whose last possible observation has 600 closed market minutes.
+    closed = trading_minutes(symbol, now - FORWARD_BUFFER, now.replace(second=0, microsecond=0))
+    return (
+        closed[-HORIZONS[-1]].astimezone(UTC).date() - timedelta(days=1)
+        if len(closed) >= HORIZONS[-1]
+        else None
     )
 
 
@@ -117,6 +157,8 @@ def replay_day(symbol, day, frames, minutes, as_of):
     stop = start + timedelta(days=1)
     stamps = {frame: [bar["timestamp"] for bar in rows] for frame, rows in frames.items()}
     minute_times = [bar["timestamp"] for bar in minutes]
+    schedule = trading_minutes(symbol, start - timedelta(minutes=15), stop + FORWARD_BUFFER)
+    scheduled = set(schedule)
     previous = None
     result = []
     last_key = None
@@ -125,7 +167,13 @@ def replay_day(symbol, day, frames, minutes, as_of):
         now = minute["timestamp"] + timedelta(minutes=1)
         if not start - timedelta(minutes=15) <= now < stop or now.minute % 15 != 1:
             continue
-        rows = frames_at(frames, stamps, now)
+        contract = minute.get("contract")
+        if not contract or not minute["valid_ohlc"] or minute["timestamp"] not in scheduled:
+            previous = last_key = None
+            continue
+        rows = frames_at(frames, stamps, now, contract)
+        if last_key is not None and last_key[0] != contract:
+            previous = last_key = None
         current = reconstruct(symbol, now, rows, minute)
         if current is None:
             previous = None
@@ -137,17 +185,31 @@ def replay_day(symbol, day, frames, minutes, as_of):
         if profile is None:
             last_key = None
             continue
-        key = (report.status, report.side, profile["stop"], profile["tp1"], profile["tp2"])
+        key = (
+            contract,
+            report.status,
+            report.side,
+            profile["zone_low"],
+            profile["zone_high"],
+            profile["entry"],
+            profile["stop"],
+            profile["tp1"],
+            profile["tp2"],
+        )
         if key == last_key:
             continue
         last_key = key
         if now < start:
             continue
-        first = now
-        end = first + timedelta(minutes=HORIZONS[-1])
-        left = bisect_left(minute_times, first)
+        index = bisect_left(schedule, now)
+        expected = schedule[index : index + HORIZONS[-1]]
+        if len(expected) < HORIZONS[-1]:
+            continue
+        end = expected[-1] + MINUTE
+        left = bisect_left(minute_times, now)
         right = bisect_left(minute_times, end)
-        observed = outcome(profile, minutes[left:right], as_of)
+        profile["actual_contract"] = contract
+        observed = outcome(profile, minutes[left:right], as_of, expected)
         result.append((now, profile, observed, end))
     return result
 
@@ -163,10 +225,12 @@ class ReplayRepository:
     def advance(self, symbol, now):
         """One day per pass; atomic replacement, restart-safe checkpoint."""
         earliest = (now - LOOKBACK).date()
-        latest = (now - HORIZON - timedelta(days=1)).date()
-        if latest < earliest:
+        latest = mature_day(symbol, now)
+        if latest is None or latest < earliest:
             return False
         with psycopg.connect(self.db.url, row_factory=dict_row) as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            conn.execute("SET LOCAL statement_timeout = '60s'")
             row = conn.execute(
                 """
                 SELECT d::date AS day
@@ -180,7 +244,7 @@ class ReplayRepository:
                           AND c.ts >= d::date::timestamp AT TIME ZONE 'UTC'
                               - interval '60 days'
                           AND c.ts < d::date::timestamp AT TIME ZONE 'UTC'
-                              + interval '35 hours'
+                              + interval '15 days'
                           AND c.updated_at > r.processed_at
                     )
                 )
@@ -203,7 +267,7 @@ class ReplayRepository:
                 frame: [
                     clean(bar)
                     for bar in self.db.analytics_bars(
-                        symbol, frame, start - WARMUP, stop, 20000
+                        symbol, frame, start - WARMUP, stop, 20000, connection=conn
                     )
                 ]
                 for frame in ("5m", "15m", "1h")
@@ -211,7 +275,12 @@ class ReplayRepository:
             minutes = [
                 clean(bar)
                 for bar in self.db.analytics_bars(
-                    symbol, "1m", start - timedelta(minutes=30), stop + HORIZON, 3000
+                    symbol,
+                    "1m",
+                    start - timedelta(minutes=30),
+                    min(stop + FORWARD_BUFFER, now),
+                    16 * 1440,
+                    connection=conn,
                 )
             ]
             rows = replay_day(symbol, day, frames, minutes, now)
@@ -230,8 +299,14 @@ class ReplayRepository:
                     VALUES (%s,%s,%s,%s,%s,%s)
                     """,
                     [
-                        (symbol, VERSION, at, Jsonb(profile),
-                         Jsonb(result) if result is not None else None, end)
+                        (
+                            symbol,
+                            VERSION,
+                            at,
+                            Jsonb(profile),
+                            Jsonb(result) if result is not None else None,
+                            end,
+                        )
                         for at, profile, result, end in rows
                     ],
                 )
@@ -247,9 +322,12 @@ class ReplayRepository:
                     processed_at=excluded.processed_at
                 """,
                 (
-                    symbol, VERSION, day,
+                    symbol,
+                    VERSION,
+                    day,
                     sum(start <= bar["timestamp"] < stop for bar in minutes),
-                    len(rows), sum(result is not None for _, _, result, _ in rows),
+                    len(rows),
+                    sum(result is not None for _, _, result, _ in rows),
                 ),
             )
         return True
@@ -261,9 +339,9 @@ class ReplayRepository:
                 SELECT count(*) AS days, min(day) AS first_day, max(day) AS last_day,
                        coalesce(sum(minute_count),0) AS minutes
                 FROM historical_validation.replay_days
-                WHERE symbol=%s AND version=%s AND day >= %s
+                WHERE symbol=%s AND version=%s AND day >= %s AND day <= %s
                 """,
-                (symbol, VERSION, (as_of - LOOKBACK).date()),
+                (symbol, VERSION, (as_of - LOOKBACK).date(), as_of.astimezone(UTC).date()),
             ).fetchone()
             rows = conn.execute(
                 """
@@ -276,7 +354,7 @@ class ReplayRepository:
                 """,
                 (symbol, VERSION, as_of - LOOKBACK, as_of, as_of, side, status),
             ).fetchall()
-        return {"version": VERSION, "coverage": coverage, "rows": rows}
+        return {"version": VERSION, "symbol": HISTORY_SYMBOL, "coverage": coverage, "rows": rows}
 
 
 async def replay_loop(db, symbols):

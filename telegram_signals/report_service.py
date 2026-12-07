@@ -15,7 +15,14 @@ from playwright.async_api import Error as BrowserError
 from finam_mcp.analytics import parse_timestamp
 
 from .clients import Collector, Telegram, TelegramRejected, TelegramUnavailable
-from .hsv import HORIZONS, VERSION, fingerprint, similarity, summarize
+from .hsv import (
+    VERSION,
+    fingerprint_with_reason,
+    first_minute,
+    si_history_symbol,
+    similarity,
+    summarize,
+)
 from .recommendation import TradeTerms
 from .report_config import ReportConfig
 from .reports.market import build_report, fetch_premium_snapshot
@@ -55,13 +62,17 @@ class PremiumReports:
         )
 
     async def validate_history(self, snapshot, report):
-        current = fingerprint(snapshot, report)
+        current, reason = fingerprint_with_reason(snapshot, report)
         if current is None:
-            return {"status": "DATA_UNAVAILABLE", "source": "Нет сопоставимого сценария"}
+            return {
+                "status": "DATA_UNAVAILABLE",
+                "source": "Нет сопоставимого сценария",
+                "reason_code": reason,
+            }
         response = await self.collector.client.get(
             "/api/hsv/candidates",
             params={
-                "symbol": snapshot.symbol,
+                "symbol": current["history_symbol"],
                 "side": current["side"],
                 "status": current["status"],
                 "as_of": snapshot.generated_at.isoformat(),
@@ -69,8 +80,12 @@ class PremiumReports:
         )
         response.raise_for_status()
         payload = response.json()
-        if payload["version"] != VERSION:
-            raise ValueError("Incompatible HSV replay version")
+        if payload["version"] != VERSION or payload.get("symbol") != current["history_symbol"]:
+            return {
+                "status": "DATA_UNAVAILABLE",
+                "source": "HSV · несовместимая витрина",
+                "reason_code": "INCOMPATIBLE_REPLAY",
+            }
         candidates = []
         for row in payload["rows"]:
             historical = row["profile"]
@@ -82,15 +97,14 @@ class PremiumReports:
                 continue
             score = similarity(current, historical)
             if score is not None and score >= 0.8:
-                candidates.append((score, historical, row["outcome"]))
+                candidates.append((score, historical, row["outcome"], end))
         matches = []
         windows = []
         excluded = 0
-        for score, historical, result in sorted(
+        for score, historical, result, end in sorted(
             candidates, key=lambda item: (-item[0], item[1]["time"])
         ):
-            start = parse_timestamp(historical["time"])
-            end = start + timedelta(minutes=HORIZONS[-1] + 1)
+            start = first_minute(parse_timestamp(historical["time"]))
             if any(start < right and end > left for left, right in windows):
                 continue
             windows.append((start, end))
@@ -105,6 +119,17 @@ class PremiumReports:
         result["coverage"] = payload["coverage"]
         result["selected"] = len(windows)
         result["excluded"] = excluded
+        result["history_symbol"] = current["history_symbol"]
+        if not payload["coverage"]["days"]:
+            result["reason_code"] = "NO_REPLAY_COVERAGE"
+        elif not payload["rows"]:
+            result["reason_code"] = "NO_HISTORICAL_SCENARIOS"
+        elif not candidates:
+            result["reason_code"] = "NO_SIMILAR_SCENARIOS"
+        elif not matches:
+            result["reason_code"] = "NO_VALID_OUTCOME_WINDOWS"
+        elif len(matches) < 30:
+            result["reason_code"] = "INSUFFICIENT_VALID_SAMPLE"
         if result["status"] == "VALIDATED":
             result["status"] = "APPROXIMATE_RECONSTRUCTION"
         return result
@@ -122,8 +147,9 @@ class PremiumReports:
                     path,
                     headers=headers,
                     json={
-                        "symbol": snapshot.symbol,
+                        "symbol": si_history_symbol(snapshot.symbol) or snapshot.symbol,
                         "as_of": snapshot.generated_at.isoformat(),
+                        "observed_price": snapshot.price,
                         "horizons": ["15m", "60m", "180m", "300m"],
                         "price_barriers": [100, 200, 300, 500],
                         "top_n": 0,
@@ -151,8 +177,18 @@ class PremiumReports:
     async def scenario_history(self, snapshot, report):
         try:
             return await asyncio.wait_for(self.validate_history(snapshot, report), timeout=12)
-        except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError, TimeoutError):
-            return {"status": "CALCULATION_ERROR", "source": "HSV недоступен"}
+        except TimeoutError:
+            return {
+                "status": "CALCULATION_ERROR",
+                "source": "HSV недоступен",
+                "reason_code": "HSV_REQUEST_TIMEOUT",
+            }
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError):
+            return {
+                "status": "CALCULATION_ERROR",
+                "source": "HSV недоступен",
+                "reason_code": "HSV_BACKEND_UNAVAILABLE",
+            }
 
     def buttons(self, report_id: str) -> list[list[dict]]:
         config = self.config

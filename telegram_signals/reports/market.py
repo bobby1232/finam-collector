@@ -12,6 +12,7 @@ from finam_mcp.market import full_bucket
 
 from ..clients import Collector
 from ..formatting import number
+from ..hsv import confirms_long, confirms_short
 from ..recommendation import (
     SI,
     build_scenarios,
@@ -347,8 +348,7 @@ def _verdict(
             and old_long
             and snapshot.engine_action == "LONG_BIAS"
             and (
-                old_long.stop < last.low <= old_long.high < last.close
-                and last.close > last.open
+                confirms_long(last.open, last.low, last.close, old_long.stop, old_long.high)
                 and old_long.high < price < old_long.target1
             )
         ):
@@ -363,9 +363,15 @@ def _verdict(
             and old_short
             and snapshot.engine_action == "SHORT_BIAS"
             and (
-                last.open >= old_short.low > last.close > old_short.target1
+                confirms_short(
+                    last.open,
+                    last.high,
+                    last.close,
+                    old_short.stop,
+                    old_short.low,
+                    old_short.target1,
+                )
                 and old_short.target1 < price < old_short.low
-                and last.high < old_short.stop
             )
         ):
             return (
