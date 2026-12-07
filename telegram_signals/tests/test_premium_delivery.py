@@ -1,7 +1,8 @@
 """Premium report delivery through the existing Telegram update entry point."""
 
+from dataclasses import replace
 from datetime import timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -96,3 +97,28 @@ async def test_group_deduplicates_and_preserves_uncertain_state(worker):
     )
     assert await reopened.send(other_group, SYMBOL, group=True) == "uncertain"
     assert bot.telegram.photo.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_hms_uses_continuous_history_even_when_hsv_rejects(worker, monkeypatch):
+    bot, _, png, _ = worker
+    service = bot.reports
+    service.config = replace(service.config, hms_enabled=True)
+    service.validate_history = AsyncMock(
+        return_value={
+            "status": "DATA_UNAVAILABLE",
+            "reason_code": "INVALID_PLAN_GEOMETRY",
+        }
+    )
+    monkeypatch.setenv("RESEARCH_API_TOKEN", "public-fixture-" + "0" * 24)
+    upstream = Mock()
+    upstream.json.return_value = {"status": "COMPLETE", "result": {"status": "COMPLETE"}}
+    service.collector.client.post.return_value = upstream
+    await service.send(ADMIN, SYMBOL)
+    post = service.collector.client.post.await_args
+    assert post.args == ("/api/research/market-similarity",)
+    assert post.kwargs["json"]["symbol"] == "SI@CONT"
+    assert post.kwargs["json"]["observed_price"] is not None
+    report = png.await_args.args[0]
+    assert report.historical_validation["reason_code"] == "INVALID_PLAN_GEOMETRY"
+    assert report.historical_similarity["status"] == "COMPLETE"
