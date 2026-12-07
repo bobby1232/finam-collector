@@ -70,6 +70,16 @@ curl -i http://127.0.0.1:8765/oauth/admin/
 Ожидания: первые три запроса успешны, `/mcp` без JWT возвращает `401`, admin возвращает `404`.
 В metadata должны быть точные HTTPS URL без `localhost` и без `:8765`.
 
+## Исторические аналоги рынка
+
+После обновления Collector и заполнения витрин инструменты `get_market_similarity`,
+`get_market_similarity_status`, `get_market_data_coverage`, `get_historical_features`,
+`get_market_similarity_result` и `get_historical_market_statistics` используют прежний
+OAuth scope `finam:read` и существующий `RESEARCH_API_TOKEN` для запросов к Collector.
+Исследование возвращает `research_id`. Готовый результат доступен через
+`get_market_similarity_result`. Глубина исследовательского API не связана с
+пределом выдачи отдельных свечей. [Методология, API и развёртывание](HISTORICAL_MARKET_SIMILARITY.md).
+
 ## OAuth
 
 Используется Keycloak 26.8.2, Authorization Code Flow, PKCE S256 и Resource Indicators RFC 8707.

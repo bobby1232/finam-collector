@@ -117,6 +117,15 @@ It is descriptive analytics, not an executable signal and not investment advice.
 - The dashboard renders the same assessment under "Решение по входу".
 - Read-only: the engine performs no writes and introduces no new tables.
 
+## Historical Market Similarity Engine
+
+HMSE reconstructs closed market states and subsequent outcomes from PostgreSQL.
+It supports exact, similarity and adaptive matching over historical windows,
+including 90 and 365 days when data is available. The read-only research API
+serves OAuth MCP and the optional HMS section of Premium PNG and PDF reports.
+
+See [methodology, API, benchmark and deployment](docs/HISTORICAL_MARKET_SIMILARITY.md).
+
 ## Multi-instrument MCP analytics
 
 The authenticated MCP server discovers symbols configured at `TIME_FRAME_M1` on

@@ -13,7 +13,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 from playwright.async_api import async_playwright
 
-from .charts import candle_chart, moment, numeric, volume_chart
+from .charts import candle_chart, hms_charts, moment, numeric, volume_chart
 
 DIRECTORY = Path(__file__).parent
 ENV = Environment(
@@ -96,6 +96,7 @@ def build_html(
         tone=tone or side,
         chart=candle_chart(report, zone),
         volume=volume_chart(report.volume, zone),
+        hms_charts=hms_charts(report.historical_similarity),
         show_commission=show_commission,
     )
 

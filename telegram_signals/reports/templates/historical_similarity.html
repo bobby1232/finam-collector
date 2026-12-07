@@ -1,0 +1,84 @@
+{% set hms = report.historical_similarity %}
+{% macro freq(value) -%}
+  {% if value is not none %}{{ (100*value)|amount(1) }}%{% else %}—{% endif %}
+{%- endmacro %}
+{% macro hit(side) -%}
+  {{ freq(side.frequency) }}
+  {% if side.wilson95 %}<small>[{{ freq(side.wilson95[0]) }}–{{ freq(side.wilson95[1]) }}]</small>{% endif %}
+  {% if side.baseline %}<small>База {{ freq(side.baseline.frequency) }} · Lift {{ side.lift|amount }}</small>{% endif %}
+{%- endmacro %}
+<section class="panel hms-panel" aria-label="Historical Market Similarity">
+  <h2>HMS · Исторические аналоги рынка</h2>
+  {% if hms.levels %}
+  {% set level = hms.levels[0] %}
+  <p>{{ hms.requested_start|local_time(zone, '%d.%m.%Y') }} — {{ hms.requested_end|local_time(zone, '%d.%m.%Y') }}
+     · Глубина витрины {{ hms.actual_depth_days|amount(1) }} дн. · Наблюдений {{ hms.observations }}</p>
+  <p>Совпадений {{ level.matches }} · Средняя / медианная схожесть
+     {% if level.similarity %}{{ level.similarity.mean|amount(1) }} / {{ level.similarity.median|amount(1) }}{% else %}—{% endif %}
+     · Доля сопоставленных факторов {{ freq(level.mean_feature_coverage) }}</p>
+  <p>Минутные свечи {{ hms.coverage.candles.scheduled_observed_minutes|default(hms.coverage.candles.observed_minutes) }} / {{ hms.coverage.candles.calendar_expected_minutes|amount(0) }}
+     · Опорный закрытый срез {{ hms.reference.closed_at|local_time(zone, '%d.%m.%Y %H:%M') }}</p>
+  <table class="hms-table">
+    <thead><tr><th>Горизонт</th><th>Эпизоды</th><th>Выше / ниже</th><th>+100 п.</th><th>−100 п.</th><th>Медиана, п.</th></tr></thead>
+    <tbody>
+    {% for horizon, sample in level.horizons.items() %}
+      {% set barrier = sample.barriers.get('100.0') %}
+      <tr><td>{{ horizon }}</td><td>{{ sample.independent_episodes }}<small>{{ sample.status }}</small></td>
+          <td>{{ freq(sample.positive_close.frequency) if sample.positive_close else '—' }} / {{ freq(sample.negative_close.frequency) if sample.negative_close else '—' }}</td>
+          <td>{{ hit(barrier.up) if barrier else '—' }}</td><td>{{ hit(barrier.down) if barrier else '—' }}</td>
+          <td>{{ sample.points.change.median|amount(1, true) if sample.points.change else '—' }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p>В скобках 95% интервалы Уилсона. Частоты доступны от 30 независимых эпизодов на горизонт.</p>
+  {% if hms_charts and hms_charts.trajectory %}
+  {% set trajectory = hms_charts.trajectory %}
+  <h3>Медиана и диапазон P10–P90 по горизонту, п.</h3>
+  <svg class="chart" viewBox="0 0 640 174" role="img" aria-label="Медианная траектория и перцентильный диапазон">
+    <line class="grid" x1="54" x2="600" y1="{{ trajectory.zero_y }}" y2="{{ trajectory.zero_y }}"/>
+    <polygon fill="#2563eb" opacity="0.35" points="{{ trajectory.band }}"/>
+    <polyline fill="none" stroke="#60a5fa" stroke-width="3" points="{{ trajectory.median }}"/>
+    <text class="axis" x="48" y="20" text-anchor="end">{{ trajectory.ceiling|amount(0) }}</text>
+    <text class="axis" x="48" y="140" text-anchor="end">{{ trajectory.floor|amount(0) }}</text>
+    {% for x, label in trajectory.labels %}<text class="axis" x="{{ x }}" y="163" text-anchor="middle">{{ label }}</text>{% endfor %}
+  </svg>
+  {% endif %}
+  {% if hms_charts %}
+  {% for title, bars in [('Распределение изменений, п.', hms_charts.returns), ('Распределение оценок схожести', hms_charts.scores)] if bars %}
+  <h3>{{ title }}{% if loop.first and hms_charts.returns %} · {{ hms_charts.horizon }}{% endif %}</h3>
+  <svg class="chart" viewBox="0 0 640 124" role="img" aria-label="{{ title }}">
+    {% for bar in bars %}
+    <rect x="{{ bar.x }}" y="{{ 94-bar.height }}" width="{{ bar.width }}" height="{{ bar.height }}" fill="#60a5fa">
+      <title>{{ bar.label }} · {{ bar.count }}</title>
+    </rect>
+    <text class="axis" x="{{ bar.x + bar.width/2 }}" y="115" text-anchor="middle">{{ bar.label }}</text>
+    {% endfor %}
+  </svg>
+  {% endfor %}
+  {% if hms_charts.barriers %}
+  <h3>Достижение барьеров · {{ hms_charts.horizon }}</h3>
+  <table class="hms-table">
+    <thead><tr><th>Пункты</th><th>Верхний барьер</th><th>Нижний барьер</th></tr></thead>
+    <tbody>{% for point, barrier in level.horizons[hms_charts.horizon].barriers.items() %}
+      <tr><td>±{{ point|float|amount(0) }}</td><td>{{ hit(barrier.up) }}</td><td>{{ hit(barrier.down) }}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  <svg class="chart" viewBox="0 0 640 146" role="img" aria-label="Частоты достижения положительных и отрицательных барьеров">
+    {% for tick in [0, 25, 50, 75, 100] %}
+    <line class="grid" x1="54" x2="604" y1="{{ 118-tick }}" y2="{{ 118-tick }}"/>
+    <text class="axis" x="46" y="{{ 121-tick }}" text-anchor="end">{{ tick }}%</text>
+    {% endfor %}
+    {% for bar in hms_charts.barriers %}
+    {% set x = 90 + loop.index0*128 %}
+    <rect x="{{ x }}" y="{{ 118-100*bar.up }}" width="24" height="{{ 100*bar.up }}" fill="#4ade80"/>
+    <rect x="{{ x+28 }}" y="{{ 118-100*bar.down }}" width="24" height="{{ 100*bar.down }}" fill="#f87171"/>
+    <text class="axis" x="{{ x+26 }}" y="138" text-anchor="middle">±{{ bar.level|float|amount(0) }}</text>
+    {% endfor %}
+  </svg>
+  <p>Зелёный · повышение. Красный · снижение.</p>
+  {% endif %}
+  {% endif %}
+  {% else %}
+  <p>{{ 'Исследование выполняется' if hms.status == 'RUNNING' else 'Историческое исследование недоступно' }}.</p>
+  {% endif %}
+</section>

@@ -8,6 +8,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from .chart_sessions import MOSCOW, midnight
 from .decision import parse_book_levels
 
 LOG = logging.getLogger(__name__)
@@ -81,6 +82,8 @@ def book_features(book, now):
         "spread": float(asks[0][0] - bids[0][0]),
         "imbalance": float(bid / ask) if ask else None,
         "age_seconds": age,
+        "bid_depth": float(bid),
+        "ask_depth": float(ask),
     }
 
 
@@ -129,13 +132,40 @@ def materialize(db, symbol, start, end):
             """,
             (start, end, symbol, symbol, symbol, symbol),
         ).fetchall()
+        # Observed Moscow wall-day cumulative delta. Only disclose it when every
+        # recorded trade so far has a side. Arrival completeness remains unverified.
+        cumulative = iter(conn.execute(
+            """
+            SELECT date_trunc('minute',ts)+interval '1 minute' AS as_of,
+                count(*) AS trades,
+                count(*) FILTER (WHERE side='buy' OR side='sell') AS sided,
+                sum(CASE side WHEN 'buy' THEN size WHEN 'sell' THEN -size ELSE 0 END) AS delta
+            FROM market_trades WHERE ticker=%s AND ts >= %s AND ts < %s
+            GROUP BY 1 ORDER BY 1
+            """, (symbol, midnight(start.astimezone(MOSCOW).date()), end),
+        ))
+        observed = next(cumulative, None)
+        current_day = None
+        total_trades = total_sided = total_delta = 0
         values = []
-        for row in rows:
+        for row in sorted(rows, key=lambda item: item["as_of"]):
+            day = (row["as_of"] - timedelta(microseconds=1)).astimezone(MOSCOW).date()
+            if day != current_day:
+                total_trades = total_sided = total_delta = 0
+                current_day = day
+            while observed is not None and observed["as_of"] <= row["as_of"]:
+                trade_day = (observed["as_of"] - timedelta(microseconds=1)).astimezone(MOSCOW).date()
+                if trade_day == day:
+                    total_trades += observed["trades"]
+                    total_sided += observed["sided"]
+                    total_delta += observed["delta"]
+                observed = next(cumulative, None)
             book = book_features(row if row["collected_at"] else None, row["as_of"])
             trades = {
                 "status": "observed" if row["sided"] else "missing",
                 "count": row["trades"],
                 "sided": row["sided"],
+                "cumulative_delta": float(total_delta) if total_trades and total_sided == total_trades else None,
                 "buy_size": float(row["buy_size"]) if row["buy_size"] is not None else None,
                 "sell_size": float(row["sell_size"]) if row["sell_size"] is not None else None,
             }
@@ -143,6 +173,7 @@ def materialize(db, symbol, start, end):
             oi = {
                 "status": "observed" if row["samples"] >= 2 and first > 0 else "missing",
                 "samples": row["samples"],
+                "latest": float(last) if last is not None else None,
                 "delta_ratio": float((last-first)/first)
                 if row["samples"] >= 2 and first > 0 else None,
             }

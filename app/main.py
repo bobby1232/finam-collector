@@ -38,6 +38,8 @@ from .orderbook import collect_orderbooks
 from .analysis import build_si_analysis, build_technical_snapshot, build_si_extended_snapshot
 from .decision import build_si_entry_decision
 from .hsv_replay import ReplayRepository, replay_loop
+from .hmse_api import router as hmse_router
+from .hmse_store import Repository as HMSERepository, worker as hmse_worker
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("finam-collector")
@@ -45,6 +47,12 @@ log = logging.getLogger("finam-collector")
 BACKFILL_FROM = os.getenv("BACKFILL_FROM", "2026-06-01").strip()
 BACKFILL_ENABLED = os.getenv("BACKFILL_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
 BACKFILL_CONCURRENCY = max(1, min(int(os.getenv("BACKFILL_CONCURRENCY", "3")), 5))
+
+HMSE_ENABLED = os.getenv("HMSE_ENABLED", "false").lower() in {"true", "1"}
+HMSE_SYMBOLS = tuple(dict.fromkeys(x.strip() for x in os.getenv(
+    "HMSE_SYMBOLS", f"SI@CONT,{SI_CURRENT_CONTRACT}").split(",") if x.strip()))
+hmse_runtime = {"status": "STARTING" if HMSE_ENABLED else "DISABLED", "error": None}
+
 
 state = {
     "last_cycle": None,
@@ -435,6 +443,8 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(log_si_snapshot_once()),
         asyncio.create_task(log_rosn_snapshot_once()),
     ]
+    if HMSE_ENABLED and HMSE_SYMBOLS:
+        tasks.append(asyncio.create_task(hmse_worker(HMSERepository(db), HMSE_SYMBOLS, hmse_runtime)))
     if os.getenv("HSV_REPLAY_ENABLED", "true").lower() in {"true", "1"}:
         hsv_symbols = tuple(
             x.symbol for x in INSTRUMENTS
@@ -673,6 +683,7 @@ async def si_entry_decision(
 from app.research_api import router as research_router
 
 app.include_router(research_router)
+app.include_router(hmse_router(lambda: HMSERepository(Database(DATABASE_URL)), HMSE_SYMBOLS, hmse_runtime))
 
 app.include_router(market_router)
 

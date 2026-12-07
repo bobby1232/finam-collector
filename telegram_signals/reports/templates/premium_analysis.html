@@ -129,6 +129,10 @@
     {% else %}<p class="empty">{{ report.summary }}</p>{% endif %}
   </section>
 
+  {% if report.historical_similarity %}
+  {% include 'historical_similarity.html' %}
+  {% endif %}
+
   {% if report.historical_validation %}
   {% set hsv = report.historical_validation %}
   <section class="panel" aria-label="Historical Signal Validation">

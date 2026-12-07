@@ -141,6 +141,12 @@ def test_initialize_tools_list_and_stale_quote_call():
             "get_market_overview",
             "get_correlation",
             "get_rebound_research",
+            "get_market_similarity",
+            "get_market_similarity_status",
+            "get_market_data_coverage",
+            "get_historical_features",
+            "get_market_similarity_result",
+            "get_historical_market_statistics",
         }
         assert all(item["annotations"]["readOnlyHint"] for item in tools)
 
@@ -222,3 +228,45 @@ def test_rate_limit_rejects_second_tool_call():
         result = client.post("/mcp", headers=headers, json=call).json()["result"]
         assert result["isError"] is True
         assert result["content"][0]["text"] == "Error executing tool get_si_quote"
+
+
+def test_hmse_tool_call_keeps_backend_auth_and_oauth_subject():
+    import hashlib
+
+    import httpx
+
+    from finam_mcp.collector import CollectorClient
+
+    research_token = "sample-test-research-token-" + "0" * 24
+
+    def upstream(request):
+        assert request.url.path == "/api/research/market-similarity"
+        assert request.method == "POST"
+        assert request.headers["Authorization"] == f"Bearer {research_token}"
+        assert request.headers["X-HMSE-Subject"] == hashlib.sha256(b"user-1").hexdigest()
+        assert b'"lookback_days":365' in request.content
+        return httpx.Response(202, json={"status": "RUNNING", "research_id": "a" * 32})
+
+    config = Settings(
+        collector_base_url="http://collector.test",
+        mcp_resource_url="https://testserver/mcp",
+        oauth_issuer_url="https://testserver/oauth/realms/finam",
+        research_api_token=research_token,
+    )
+    collector = CollectorClient(config, transport=httpx.MockTransport(upstream))
+    app = create_server(config, collector, StaticVerifier()).streamable_http_app(
+        streamable_http_path="/mcp", stateless_http=True, json_response=True, host="testserver"
+    )
+    with TestClient(app) as client:
+        headers = {"Accept": "application/json, text/event-stream"}
+        body = {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "get_market_similarity", "arguments": {"lookback_days": 365}},
+        }
+        assert client.post("/mcp", headers=headers, json=body).status_code == 401
+        headers["Authorization"] = "Bearer test-token"
+        response = client.post("/mcp", headers=headers, json=body)
+        assert response.status_code == 200
+        assert response.json()["result"]["structuredContent"]["research_id"] == "a" * 32

@@ -133,3 +133,21 @@ footer p { margin-top: 5px; }
   .indicators { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .indicators aside { border-left: 0; border-top: 1px solid var(--line); padding: 8px 0 0; }
 }
+
+.hms-table {
+  border-collapse: collapse;
+  width: 100%;
+  text-align: left;
+}
+
+.hms-table th, .hms-table td {
+  border-bottom: 1px solid #29364a;
+  padding: 8px 6px;
+  vertical-align: top;
+}
+
+.hms-table small {
+  display: block;
+  color: #a7b6ca;
+  font-size: 0.8em;
+}

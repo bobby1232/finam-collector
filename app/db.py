@@ -393,11 +393,16 @@ class Database:
                 ]
 
     def analytics_bars(
-        self, ticker: str, interval: str, start: datetime, end: datetime, limit: int
+        self, ticker: str, interval: str, start: datetime, end: datetime, limit: int,
+        *, connection=None,
     ) -> list[dict[str, Any]]:
         # Origin is midnight Moscow time. No stride sampling or artificial minutes.
         bucket = INTERVALS[interval] or "1 minute"
-        query = """
+        minute_membership = """
+            , CASE WHEN max(ts)-min(ts) <> (count(*)-1)*interval '1 minute'
+                THEN array_agg(ts ORDER BY ts) END AS noncontiguous_minutes
+        """ if connection is not None else ""
+        query = f"""
             WITH buckets AS (
                 SELECT date_bin(%s::interval, ts, TIMESTAMPTZ '2000-01-01 00:00+03')
                            AS timestamp,
@@ -415,7 +420,13 @@ class Database:
                             ELSE 'mixed' END AS source,
                        CASE WHEN count(contract) = count(*) AND min(contract) = max(contract)
                             THEN min(contract) END AS contract,
-                       count(DISTINCT contract) AS contract_count
+                       count(DISTINCT contract) AS contract_count,
+                       bool_and(low > 0 AND low <= least(open, close)
+                                AND high >= greatest(open, close)
+                                AND high < 'Infinity'::numeric
+                                AND (volume IS NULL OR (volume >= 0 AND volume < 'Infinity'::numeric))
+                                AND ts = date_trunc('minute', ts)) AS valid_ohlc
+                       {minute_membership}
                 FROM candles
                 WHERE ticker = %s AND timeframe = 'TIME_FRAME_M1' AND ts >= %s AND ts < %s
                 GROUP BY 1
@@ -424,9 +435,11 @@ class Database:
             )
             SELECT * FROM buckets ORDER BY timestamp
         """
-        with psycopg.connect(self.url) as conn, conn.cursor(row_factory=dict_row) as cur:
-            cur.execute(query, (bucket, ticker, start, end, limit))
-            return list(cur.fetchall())
+        params = (bucket, ticker, start, end, limit)
+        if connection is not None:
+            return list(connection.execute(query, params).fetchall())
+        with psycopg.connect(self.url, row_factory=dict_row) as conn:
+            return list(conn.execute(query, params).fetchall())
 
     def chart_history(
         self,
