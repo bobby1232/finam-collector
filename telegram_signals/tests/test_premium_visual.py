@@ -76,3 +76,59 @@ def test_chart_and_volume_present_observed_numeric_values():
     peak = max(row["value"] for row in volume if row["value"] is not None)
     for row in volume:
         assert row["percentage"] == pytest.approx((row["value"] or 0) * 100 / peak, abs=0.001)
+
+
+@pytest.mark.asyncio
+async def test_hms_png_and_pdf_for_cancelled_scenario():
+    from dataclasses import replace
+
+    # Synthetic rendering fixture. Production values arrive from the protected API.
+    hit = {
+        "frequency": 0.4,
+        "wilson95": [0.26, 0.55],
+        "baseline": {"frequency": 0.32},
+        "lift": 1.25,
+    }
+    report = replace(
+        make_report("wait-long"),
+        status="SCENARIO INVALIDATED",
+        historical_similarity={
+            "status": "COMPLETE",
+            "requested_start": "2026-09-01T10:00:00Z",
+            "requested_end": "2026-12-01T10:00:00Z",
+            "actual_depth_days": 90,
+            "observations": 600,
+            "reference": {"closed_at": "2026-12-01T09:55:00Z"},
+            "coverage": {"candles": {"observed_minutes": 1000, "calendar_expected_minutes": 1010}},
+            "levels": [
+                {
+                    "matches": 40,
+                    "similarity": {"mean": 77, "median": 79},
+                    "mean_feature_coverage": 0.8,
+                    "horizons": {
+                        "15m": {
+                            "independent_episodes": 35,
+                            "status": "MODERATE_SAMPLE",
+                            "points": {"change": {"median": 12}},
+                            "barriers": {"100.0": {"up": hit, "down": hit}},
+                            "change_histogram": [{"min": -20, "max": 8, "count": 10}],
+                        }
+                    },
+                    "trajectory": [{"horizon": "15m", "median": 12, "p10": -20, "p90": 28}],
+                    "similarity_histogram": [{"min": 70, "max": 80, "count": 10}],
+                }
+            ],
+        },
+    )
+    html = build_html(report)
+    for label in (
+        "Исторические аналоги рынка",
+        "Сценарий отменён",
+        "Lift",
+        "Медианная траектория",
+        "Распределение оценок схожести",
+        "Частоты достижения положительных",
+    ):
+        assert label in html
+    assert (await render_png(report)).startswith(b"\x89PNG")
+    assert (await render_pdf(report)).startswith(b"%PDF")

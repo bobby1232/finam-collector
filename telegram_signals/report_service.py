@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import re
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
@@ -50,6 +51,7 @@ class PremiumReports:
             ),
             report_id=report_id,
             historical_validation=options.get("historical_validation"),
+            historical_similarity=options.get("historical_similarity"),
         )
 
     async def validate_history(self, snapshot, report):
@@ -106,6 +108,51 @@ class PremiumReports:
         if result["status"] == "VALIDATED":
             result["status"] = "APPROXIMATE_RECONSTRUCTION"
         return result
+
+    async def research_history(self, snapshot):
+        token = os.environ.get("RESEARCH_API_TOKEN", "")
+        if len(token) < 32:
+            return {"status": "DATA_UNAVAILABLE"}
+        path = "/api/research/market-similarity"
+        headers = {"Authorization": f"Bearer {token}"}
+        research_id = None
+        try:
+            async with asyncio.timeout(10):
+                response = await self.collector.client.post(
+                    path,
+                    headers=headers,
+                    json={
+                        "symbol": snapshot.symbol,
+                        "as_of": snapshot.generated_at.isoformat(),
+                        "horizons": ["15m", "60m", "180m", "300m"],
+                        "price_barriers": [100, 200, 300, 500],
+                        "top_n": 0,
+                    },
+                )
+                response.raise_for_status()
+                result = response.json()
+                research_id = result.get("research_id")
+                while result["status"] == "RUNNING":
+                    await asyncio.sleep(1)
+                    response = await self.collector.client.get(
+                        f"{path}/results/{research_id}", headers=headers
+                    )
+                    response.raise_for_status()
+                    result = response.json()
+                return result.get("result") or {"status": result["status"]}
+        except TimeoutError:
+            return {
+                "status": "RUNNING" if research_id else "DATA_UNAVAILABLE",
+                "research_id": research_id,
+            }
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            return {"status": "DATA_UNAVAILABLE"}
+
+    async def scenario_history(self, snapshot, report):
+        try:
+            return await asyncio.wait_for(self.validate_history(snapshot, report), timeout=12)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError, TimeoutError):
+            return {"status": "CALCULATION_ERROR", "source": "HSV недоступен"}
 
     def buttons(self, report_id: str) -> list[list[dict]]:
         config = self.config
@@ -193,16 +240,18 @@ class PremiumReports:
         report = self.report(snapshot, previous, options, report_id)
         if rule and report.freshness != "Свежие":
             return "skipped"
-        try:
-            options["historical_validation"] = await asyncio.wait_for(
-                self.validate_history(snapshot, report), timeout=12
+        if config.hms_enabled:
+            hsv, hms = await asyncio.gather(
+                self.scenario_history(snapshot, report), self.research_history(snapshot)
             )
-        except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError, TimeoutError):
-            options["historical_validation"] = {
-                "status": "CALCULATION_ERROR",
-                "source": "HSV недоступен",
-            }
-        report = replace(report, historical_validation=options["historical_validation"])
+            options.update(historical_validation=hsv, historical_similarity=hms)
+        else:
+            options["historical_validation"] = await self.scenario_history(snapshot, report)
+        report = replace(
+            report,
+            historical_validation=options["historical_validation"],
+            historical_similarity=options.get("historical_similarity"),
+        )
         content = await self.render(report, options, config.format)
         self.store.save_analysis(
             report_id,

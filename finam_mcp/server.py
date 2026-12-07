@@ -19,6 +19,7 @@ from .analytics import completed_bars, is_complete, technical_analysis, wilder_r
 from .auth import KeycloakJWTVerifier
 from .collector import CollectorClient, CollectorError
 from .config import Settings, get_settings
+from .hmse_tools import register as register_hmse_tools
 from .market_tools import register_market_tools
 from .rate_limit import SlidingWindowRateLimiter
 
@@ -407,6 +408,7 @@ def create_server(
         }
 
     register_market_tools(server, client, settings, limiter, READ_ONLY)
+    register_hmse_tools(server, client, limiter, READ_ONLY)
     return server
 
 

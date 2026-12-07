@@ -191,3 +191,4 @@ class PremiumReport:
     last_candle_at: datetime | None
     reference_label: str
     historical_validation: dict | None = None
+    historical_similarity: dict | None = None

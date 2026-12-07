@@ -5,6 +5,12 @@
 
 ## Активные задачи
 
+### HMSE — исторические аналоги рынка
+
+- Ветка `ai/historical-market-similarity`. Признаки и исходы PostgreSQL, защищённый Research API, OAuth MCP и раздел HMS в Premium. Дополнительная миграция и worker включаются по согласованному порядку.
+- Контрольная закрытая цена SiZ6 на 13:18 МСК 07.12.2026 проверена через production MCP. Глубокое исследование ограничено доступной минутной выдачей. [Методология, проверка и порядок выпуска](docs/HISTORICAL_MARKET_SIMILARITY.md).
+- Состояние задачи и команды проверки доступны через `ai-dev handoff finam historical-market-similarity`.
+
 ### Market Data Quality & Retention
 
 - Ветка ai/market-quality-retention: default стакана 365 дней, read-only фактическое покрытие и объём таблиц, минутная витрина market_quality с checkpoint. ENV production не изменён. UI, сверка пропусков и HSV integration остаются открытыми.

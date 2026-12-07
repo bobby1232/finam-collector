@@ -43,6 +43,7 @@ class ReportConfig:
     quantity: int = 1
     slippage: float = 0
     rub_per_point: float | None = None
+    hms_enabled: bool = False
 
     @classmethod
     def from_env(cls):
@@ -93,4 +94,5 @@ class ReportConfig:
             quantity=bounded("REPORT_POSITION_SIZE", "1", int, 1, 1_000_000),
             slippage=bounded("REPORT_SLIPPAGE_POINTS", "0", float, 0, 1_000_000),
             rub_per_point=point,
+            hms_enabled=flag("REPORT_HMS_ENABLED", False),
         )

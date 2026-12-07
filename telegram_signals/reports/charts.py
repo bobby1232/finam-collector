@@ -202,3 +202,70 @@ def volume_chart(bars, zone: ZoneInfo) -> list:
         for bar, value in zip(closed, volumes, strict=True)
         if moment(bar.timestamp) is not None
     ]
+
+
+def hms_charts(payload):
+    if not payload or not payload.get("levels"):
+        return None
+    level = payload["levels"][0]
+    trajectory = level["trajectory"]
+    envelope = None
+    if trajectory:
+        ceiling = max(0, *(row["p90"] for row in trajectory))
+        floor = min(0, *(row["p10"] for row in trajectory))
+        span = ceiling - floor or 1
+
+        def coordinate(row, index, key):
+            x = 56 + 542 * index / max(1, len(trajectory) - 1)
+            y = 18 + 122 * (ceiling - row[key]) / span
+            return round(x, 2), round(y, 2)
+
+        middle = [coordinate(row, i, "median") for i, row in enumerate(trajectory)]
+        band = [coordinate(row, i, "p90") for i, row in enumerate(trajectory)]
+        band += [coordinate(trajectory[i], i, "p10") for i in reversed(range(len(trajectory)))]
+        envelope = {
+            "median": " ".join(f"{x},{y}" for x, y in middle),
+            "band": " ".join(f"{x},{y}" for x, y in band),
+            "zero_y": 18 + 122 * ceiling / span,
+            "ceiling": ceiling,
+            "floor": floor,
+            "labels": [(middle[i][0], row["horizon"]) for i, row in enumerate(trajectory)],
+        }
+
+    def bars(rows):
+        if not rows:
+            return []
+        maximum = max(row["count"] for row in rows) or 1
+        width = 540 / len(rows)
+        return [
+            {
+                "x": 56 + i * width,
+                "width": width - 3,
+                "height": 82 * row["count"] / maximum,
+                "label": f"{row['min']:.0f}–{row['max']:.0f}",
+                "count": row["count"],
+            }
+            for i, row in enumerate(rows)
+        ]
+
+    horizon = next(
+        (
+            h
+            for h in ("300m", "180m", "60m", "15m")
+            if h in level["horizons"] and level["horizons"][h]["independent_episodes"]
+        ),
+        None,
+    )
+    sample = level["horizons"].get(horizon, {})
+    barrier_bars = [
+        {"level": key, "up": data["up"]["frequency"], "down": data["down"]["frequency"]}
+        for key, data in sample.get("barriers", {}).items()
+        if data["up"]["frequency"] is not None and data["down"]["frequency"] is not None
+    ]
+    return {
+        "trajectory": envelope,
+        "horizon": horizon,
+        "barriers": barrier_bars,
+        "returns": bars(sample.get("change_histogram")),
+        "scores": bars(level.get("similarity_histogram")),
+    }
