@@ -3,6 +3,42 @@ from datetime import UTC, datetime, timedelta
 from app.hsv_replay import frames_at
 
 
+def test_clean_converts_sql_numeric_aggregates_to_float():
+    from decimal import Decimal
+
+    from app.hsv_replay import clean
+
+    bar = clean(
+        {
+            "open": Decimal("83.1"),
+            "high": Decimal("83.2"),
+            "low": Decimal("83.0"),
+            "close": Decimal("83.1"),
+            "volume": Decimal("120"),
+            "vwap": Decimal("86830.00000000000000000000"),
+        }
+    )
+    assert isinstance(bar["vwap"], float) and bar["vwap"] == 86830.0
+    assert isinstance(bar["close"], float)
+    assert clean(
+        {
+            "open": None,
+            "high": None,
+            "low": None,
+            "close": None,
+            "volume": None,
+            "vwap": None,
+        }
+    ) == {
+        "open": None,
+        "high": None,
+        "low": None,
+        "close": None,
+        "volume": None,
+        "vwap": None,
+    }
+
+
 def test_replay_does_not_read_future_buckets():
     now = datetime(2026, 12, 1, 10, 1, tzinfo=UTC)
     times = [now - timedelta(minutes=16), now - timedelta(minutes=1)]

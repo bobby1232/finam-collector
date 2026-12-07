@@ -64,7 +64,9 @@ def clean(row):
         **row,
         **{
             key: float(row[key]) if row[key] is not None else None
-            for key in ("open", "high", "low", "close", "volume")
+            # vwap arrives as a SQL numeric aggregate in replay frames; the live
+            # report path receives it as a JSON float. Both must serialize.
+            for key in ("open", "high", "low", "close", "volume", "vwap")
         },
     }
 
