@@ -245,7 +245,7 @@ async def test_worker_preserves_safe_reason(waiting_long, http_status, body, rea
 async def test_validate_history_lookback_uses_configured_window(waiting_long, monkeypatch):
     snapshot, report = waiting_long
     profile, _ = fingerprint_with_reason(snapshot, report)
-    recent = {**profile, "time": (NOW - timedelta(days=50)).isoformat()}
+    recent = {**profile, "time": (NOW - timedelta(days=20)).isoformat()}
     stale = {**profile, "time": (NOW - timedelta(days=200)).isoformat()}
 
     def upstream(rows):
